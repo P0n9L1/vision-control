@@ -112,7 +112,7 @@ def _resolve_and_open_camera(camera: str, cfg: VisionConfig) -> tuple[cv2.VideoC
 def doctor(
     camera: str = typer.Option(
         "auto",
-        help="Camera index (e.g. '2') or name substring (e.g. 'GENERAL WEBCAM').",
+        help="Camera index (e.g. '0') or name substring (e.g. 'Logitech').",
     ),
 ) -> None:
     """Inspect OS window backend, webcam, ONNX Runtime providers, and model files."""
@@ -243,7 +243,7 @@ def _validate_grid(grid: str) -> tuple[int, int]:
 def calibrate(
     camera: str = typer.Option(
         "auto",
-        help="Camera index (e.g. '2') or name substring (e.g. 'GENERAL WEBCAM').",
+        help="Camera index (e.g. '0') or name substring (e.g. 'Logitech').",
     ),
     legacy: bool = typer.Option(
         False,
@@ -803,7 +803,7 @@ def run(
 def test_gaze(
     camera: str = typer.Option(
         "auto",
-        help="Camera index (e.g. '2') or name substring (e.g. 'GENERAL WEBCAM').",
+        help="Camera index (e.g. '0') or name substring (e.g. 'Logitech').",
     ),
     grid: str = typer.Option(
         "6x4",
@@ -941,7 +941,7 @@ def test_gaze(
 def collect_gaze(
     camera: str = typer.Option(
         "auto",
-        help="Camera index (e.g. '2') or name substring (e.g. 'GENERAL WEBCAM').",
+        help="Camera index (e.g. '0') or name substring (e.g. 'Logitech').",
     ),
     sessions: int = typer.Option(
         4,
@@ -1028,7 +1028,7 @@ def collect_gaze(
 def collect_gestures(
     camera: str = typer.Option(
         "auto",
-        help="Camera index (e.g. '2') or name substring (e.g. 'GENERAL WEBCAM').",
+        help="Camera index (e.g. '0') or name substring (e.g. 'Logitech').",
     ),
 ) -> None:
     """Record ~55s personal hand gesture dataset (including idle_relaxed) for GestureNet."""
@@ -1287,7 +1287,7 @@ def contribute_cmd(
     ),
     camera: str = typer.Option(
         "auto",
-        help="Camera index (e.g. '2') or name substring (e.g. 'GENERAL WEBCAM').",
+        help="Camera index (e.g. '0') or name substring (e.g. 'Logitech').",
     ),
     sessions: int = typer.Option(
         4,

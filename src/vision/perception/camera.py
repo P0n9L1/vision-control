@@ -59,7 +59,7 @@ def resolve_camera_index(
     selector: str | int | None,
     cameras: list[tuple[int, str]] | None = None,
 ) -> tuple[int, str]:
-    """Resolve a camera selector ('auto', '2', or 'GENERAL WEBCAM') into (index, name)."""
+    """Resolve a camera selector ('auto', '0', or 'Logitech') into (index, name)."""
     cams = list_cameras() if cameras is None else sorted(cameras, key=lambda c: c[0])
     cam_map = dict(cams)
 

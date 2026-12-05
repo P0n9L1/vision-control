@@ -112,14 +112,11 @@ def test_eye_cropper_corner_offset_and_baseline_gaze_estimator():
 
 
 def test_colab_notebook_valid_json_and_python_syntax():
-    nb_dir = Path(__file__).resolve().parents[1] / "notebooks"
+    nb_dir = Path(__file__).resolve().parents[1] / "training"
     for name in (
         "01_train_gazenet_mpiigaze.ipynb",
-        "02_finetune_personal_gazenet.ipynb",
+        "02_train_personal_gazenet.ipynb",
         "03_train_gesturenet.ipynb",
-        "04_train_both_personal_models.ipynb",
-        "05_train_personal_gazenet_v2.ipynb",
-        "06_train_personal_gazenet_v3.ipynb",
     ):
         nb_path = nb_dir / name
         nb = json.loads(nb_path.read_text(encoding="utf-8"))
