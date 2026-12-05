@@ -160,3 +160,54 @@ def test_hyprland_backend_lua_ipc_dispatch_commands():
     assert any('hl.dsp.window.move({ workspace = "special:vision_minimized", silent = true, window = "address:0xdef" })' in c for c in sent)
     assert any('hl.dsp.window.close({ window = "address:0xdef" })' in c for c in sent)
     assert any("hl.dsp.cursor.move({ x = 1800, y = 400 })" in c for c in sent)
+
+
+def test_hyprland_backend_set_window_topmost_by_title_pins_and_unpins():
+    import json
+    from vision.os_backend.hyprland import HyprlandBackend
+
+    sent: list[str] = []
+    hb = HyprlandBackend(dry_run=True)  # Must still manage Vision's own HUD even in dry_run!
+    clients_state: list[dict] = [
+        {
+            "address": "0xhud1",
+            "title": "Vision OS Control (q=quit, c=calibrate, p=pause, t=trace)",
+            "floating": False,
+            "pinned": False,
+        }
+    ]
+
+    def _fake_ipc(cmd: str, timeout: float = 0.35) -> str:
+        sent.append(cmd)
+        if cmd == "j/clients":
+            return json.dumps(clients_state)
+        return "ok"
+
+    hb._ipc_command = _fake_ipc  # type: ignore[method-assign]
+
+    # 1. Enabling topmost on a tiled unpinned HUD floats + pins + raises it
+    assert hb.set_window_topmost_by_title("Vision OS Control", True) is True
+    assert any('hl.dsp.window.float({ action = "set", window = "address:0xhud1" })' in c for c in sent)
+    assert any('hl.dsp.window.pin({ window = "address:0xhud1" })' in c for c in sent)
+    assert any('hl.dsp.window.alter_zorder({ mode = "top", window = "address:0xhud1" })' in c for c in sent)
+
+    # 2. Calling topmost=True when already floating & pinned must NOT toggle pin off
+    sent.clear()
+    clients_state[0]["floating"] = True
+    clients_state[0]["pinned"] = True
+    assert hb.set_window_topmost_by_title("Vision OS Control", True) is True
+    assert not any("hl.dsp.window.pin" in c for c in sent)
+    assert any('hl.dsp.window.alter_zorder({ mode = "top", window = "address:0xhud1" })' in c for c in sent)
+
+    # 3. Disabling topmost when pinned toggles pin off once; calling again is a no-op
+    sent.clear()
+    assert hb.set_window_topmost_by_title("Vision OS Control", False) is True
+    assert sum("hl.dsp.window.pin" in c for c in sent) == 1
+
+    sent.clear()
+    clients_state[0]["pinned"] = False
+    assert hb.set_window_topmost_by_title("Vision OS Control", False) is True
+    assert not any("hl.dsp.window.pin" in c for c in sent)
+
+    # 4. Missing window returns False cleanly
+    assert hb.set_window_topmost_by_title("NonExistentHUD", True) is False

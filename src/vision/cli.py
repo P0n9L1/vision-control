@@ -502,6 +502,7 @@ def run(
     hud_visible = app_settings.window_mode == "compact_hud"
     hud_created = False
     prev_topmost: bool | None = None
+    topmost_retries = 0
     tray_quit_requested = False
     tray_pause_requested = False
 
@@ -659,6 +660,7 @@ def run(
                     cv2.namedWindow(HUD_WINDOW_TITLE, cv2.WINDOW_NORMAL)
                     hud_created = True
                     prev_topmost = None
+                    topmost_retries = 0
                 cv2.imshow(HUD_WINDOW_TITLE, hud)
                 if prev_topmost != cfg.hud_always_on_top:
                     try:
@@ -669,7 +671,12 @@ def run(
                         )
                     except cv2.error:
                         pass
-                    prev_topmost = cfg.hud_always_on_top
+                    applied = backend.set_window_topmost_by_title(HUD_WINDOW_TITLE, cfg.hud_always_on_top)
+                    if not applied and isinstance(backend, HyprlandBackend) and topmost_retries < 45:
+                        topmost_retries += 1
+                    else:
+                        prev_topmost = cfg.hud_always_on_top
+                        topmost_retries = 0
                 key = cv2.waitKey(1) & 0xFF
                 if key == ord("q") or key == 27:
                     break

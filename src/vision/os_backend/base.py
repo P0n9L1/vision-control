@@ -125,6 +125,10 @@ class OSBackend(ABC):
         """Ensure an open window matching title_prefix is truly fullscreened."""
         return False
 
+    def set_window_topmost_by_title(self, title_prefix: str, topmost: bool) -> bool:
+        """Keep or release an own UI window matching title_prefix above other windows."""
+        return False
+
     def move_window(self, window: WindowInfo, x: int, y: int) -> bool:
         """Move window to global logical coordinates (x, y)."""
         return False

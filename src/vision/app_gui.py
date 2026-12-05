@@ -195,6 +195,9 @@ class VisionRuntimeSession:
     def restore_minimized(self) -> bool:
         return self._backend.restore_minimized()
 
+    def set_hud_topmost(self, topmost: bool) -> bool:
+        return self._backend.set_window_topmost_by_title(HUD_WINDOW_TITLE, topmost)
+
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
@@ -492,6 +495,7 @@ class VisionDesktopApp:
         self._hud_label: tk.Label | None = None
         self._hud_photo: ImageTk.PhotoImage | None = None
         self._hud_topmost_state: bool | None = None
+        self._hud_topmost_retries: int = 0
 
         self.tray = TrayController(
             callbacks=TrayCallbacks(
@@ -617,6 +621,29 @@ class VisionDesktopApp:
             self._hud_label = None
             self._hud_photo = None
             self._hud_topmost_state = None
+            self._hud_topmost_retries = 0
+
+    def _sync_hud_topmost(self) -> None:
+        if self._hud_window is None:
+            return
+        want_top = bool(self.settings.hud_always_on_top)
+        if self._hud_topmost_state == want_top:
+            return
+        try:
+            self._hud_window.attributes("-topmost", want_top)
+        except tk.TclError:
+            pass
+        applied = True
+        is_hypr = False
+        if self.session is not None:
+            is_hypr = isinstance(self.session._backend, HyprlandBackend)
+            applied = self.session.set_hud_topmost(want_top)
+        if not applied and is_hypr and self._hud_topmost_retries < 45:
+            self._hud_topmost_retries += 1
+            self._hud_topmost_state = None
+        else:
+            self._hud_topmost_state = want_top
+            self._hud_topmost_retries = 0
 
     def _ensure_hud_window(self) -> None:
         if self._hud_window is None:
@@ -637,14 +664,9 @@ class VisionDesktopApp:
             self._hud_window = win
             self._hud_label = lbl
             self._hud_topmost_state = None
+            self._hud_topmost_retries = 0
 
-        want_top = bool(self.settings.hud_always_on_top)
-        if self._hud_topmost_state != want_top and self._hud_window is not None:
-            try:
-                self._hud_window.attributes("-topmost", want_top)
-            except tk.TclError:
-                pass
-            self._hud_topmost_state = want_top
+        self._sync_hud_topmost()
 
     def _poll_hud_frame(self) -> None:
         if self._quitting:
@@ -654,6 +676,8 @@ class VisionDesktopApp:
             if self._hud_window is not None:
                 self._destroy_hud_window()
         else:
+            if self._hud_window is not None:
+                self._sync_hud_topmost()
             bgr = sess.pop_latest_hud_bgr()
             if bgr is not None:
                 self._ensure_hud_window()
@@ -969,6 +993,8 @@ class VisionDesktopApp:
         self.settings.save(self.cfg.settings_path)
         if self.session is not None:
             self.session.apply_settings(self.settings)
+        self._hud_topmost_retries = 0
+        self._sync_hud_topmost()
         self._refresh_status_bar()
 
     def _start_session(self) -> None:

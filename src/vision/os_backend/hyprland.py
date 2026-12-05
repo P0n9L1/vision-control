@@ -327,6 +327,52 @@ class HyprlandBackend(OSBackend):
                 return True
         return False
 
+    def set_window_topmost_by_title(self, title_prefix: str, topmost: bool) -> bool:
+        """Float + pin (or unpin) Vision's own HUD window on Hyprland by title prefix."""
+        raw = self._ipc_command("j/clients")
+        if not raw:
+            return False
+        try:
+            clients = json.loads(raw)
+        except json.JSONDecodeError:
+            return False
+
+        for item in clients:
+            title = str(item.get("title", ""))
+            if title.startswith(title_prefix):
+                addr = str(item.get("address", ""))
+                if not addr:
+                    return False
+                is_floating = bool(item.get("floating", False))
+                is_pinned = bool(item.get("pinned", False))
+                if self._is_lua_ipc():
+                    if topmost:
+                        if not is_floating:
+                            self._ipc_command(
+                                f'/eval hl.dispatch(hl.dsp.window.float({{ action = "set", window = "address:{addr}" }}))'
+                            )
+                        if not is_pinned:
+                            self._ipc_command(
+                                f'/eval hl.dispatch(hl.dsp.window.pin({{ window = "address:{addr}" }}))'
+                            )
+                        self._ipc_command(
+                            f'/eval hl.dispatch(hl.dsp.window.alter_zorder({{ mode = "top", window = "address:{addr}" }}))'
+                        )
+                    elif is_pinned:
+                        self._ipc_command(
+                            f'/eval hl.dispatch(hl.dsp.window.pin({{ window = "address:{addr}" }}))'
+                        )
+                else:
+                    if topmost:
+                        if not is_floating:
+                            self._ipc_command(f"/dispatch setfloating address:{addr}")
+                        if not is_pinned:
+                            self._ipc_command(f"/dispatch pin address:{addr}")
+                    elif is_pinned:
+                        self._ipc_command(f"/dispatch pin address:{addr}")
+                return True
+        return False
+
     def move_cursor(self, x: int, y: int) -> bool:
         if self._is_lua_ipc():
             return self._eval_dispatch(f"hl.dsp.cursor.move({{ x = {int(x)}, y = {int(y)} }})")
