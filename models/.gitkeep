@@ -1,0 +1,4 @@
+# Place trained ONNX models here:
+# - gazenet.onnx      (trained via notebooks/01_train_gazenet_mpiigaze.ipynb)
+# - gesturenet.onnx   (optional temporal gesture network)
+# MediaPipe .task models are downloaded automatically via `vision setup-models`.

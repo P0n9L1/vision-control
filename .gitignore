@@ -1,0 +1,27 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+.DS_Store
+
+# User-local runtime configs & calibrations
+calibration_profile.json
+personal_session_calibration.json
+gesture_bindings.json
+vision_settings.json
+
+# Downloaded MediaPipe models & trained ONNX weights
+models/*.task
+models/*.onnx
+!models/.gitkeep
+
+# Private biometric gaze & gesture datasets and contributor exports
+data/*.npz
+data/*.zip
+data/contributions/
+!data/.gitkeep

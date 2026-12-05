@@ -1,0 +1,244 @@
+"""Tests for AppSettings, GestureBindings presets/disabling, WindowsBackend, tray icons, and CLI config commands."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from vision.bindings import ActionId, GestureBindings, GestureId
+from vision.cli import app
+from vision.config import VisionConfig
+from vision.os_backend.base import WindowInfo
+from vision.os_backend.windows import RawWin32Monitor, RawWin32Window, WindowsBackend
+from vision.settings import PINCH_SENSITIVITY_PRESETS, AppSettings
+from vision.tray import TrayCallbacks, TrayController, create_tray_icon_image
+from vision.window_zones import filter_external_windows
+
+
+class _FakeWin32Api:
+    """In-memory Win32 mock for verifying WindowsBackend cleanly on any platform."""
+
+    def __init__(self) -> None:
+        self.monitors = [
+            RawWin32Monitor(
+                id=1,
+                name=r"\\.\DISPLAY1",
+                x=0,
+                y=0,
+                width=1920,
+                height=1080,
+                work_x=0,
+                work_y=0,
+                work_width=1920,
+                work_height=1032,  # 48px Windows 11 taskbar at bottom
+                focused=True,
+            ),
+            RawWin32Monitor(
+                id=2,
+                name=r"\\.\DISPLAY2",
+                x=1920,
+                y=0,
+                width=1920,
+                height=1080,
+                work_x=1920,
+                work_y=0,
+                work_width=1920,
+                work_height=1080,
+                focused=False,
+            ),
+        ]
+        self.windows = [
+            RawWin32Window(hwnd=101, title="Focused App", class_name="Chrome_WidgetWin_1", x=100, y=50, width=900, height=700, focused=True, monitor_id=1),
+            RawWin32Window(hwnd=102, title="Explorer", class_name="CabinetWClass", x=900, y=80, width=800, height=700, focused=False, monitor_id=1),
+            RawWin32Window(hwnd=103, title="Taskbar Shell", class_name="Shell_TrayWnd", x=0, y=1032, width=1920, height=48, focused=False, monitor_id=1),
+            RawWin32Window(hwnd=104, title="Cloaked UWP", class_name="ApplicationFrameWindow", x=0, y=0, width=500, height=500, cloaked=True, monitor_id=1),
+            RawWin32Window(hwnd=105, title="Floating Tooltip", class_name="tooltips_class32", x=10, y=10, width=100, height=40, ex_style=0x00000080, monitor_id=1),
+            RawWin32Window(hwnd=106, title="Already Minimized", class_name="Notepad", x=50, y=50, width=400, height=300, iconic=True, monitor_id=1),
+        ]
+        self.zoomed: set[int] = set()
+        self.calls: list[str] = []
+        self.cursor = (500.0, 400.0)
+
+    def get_monitors(self):
+        return list(self.monitors)
+
+    def enum_windows(self):
+        return list(self.windows)
+
+    def get_cursor_pos(self):
+        return self.cursor
+
+    def is_window(self, hwnd: int) -> bool:
+        return any(w.hwnd == hwnd for w in self.windows)
+
+    def is_zoomed(self, hwnd: int) -> bool:
+        return hwnd in self.zoomed
+
+    def focus_window(self, hwnd: int) -> bool:
+        self.calls.append(f"focus:{hwnd}")
+        return True
+
+    def show_window(self, hwnd: int, cmd: int) -> bool:
+        self.calls.append(f"show:{hwnd}:{cmd}")
+        if cmd == 3:
+            self.zoomed.add(hwnd)
+        elif cmd == 9:
+            self.zoomed.discard(hwnd)
+        return True
+
+    def set_window_pos(self, hwnd: int, insert_after: int, x: int, y: int, w: int, h: int, flags: int) -> bool:
+        self.calls.append(f"pos:{hwnd}:{insert_after}:{x},{y},{w},{h}:{flags}")
+        return True
+
+    def post_close(self, hwnd: int) -> bool:
+        self.calls.append(f"close:{hwnd}")
+        return True
+
+    def set_cursor_pos(self, x: int, y: int) -> bool:
+        self.cursor = (float(x), float(y))
+        self.calls.append(f"cursor:{x},{y}")
+        return True
+
+    def send_mouse_click(self, button: str, double: bool) -> bool:
+        self.calls.append(f"click:{button}:dbl={double}")
+        return True
+
+    def send_mouse_wheel(self, delta_y: int) -> bool:
+        self.calls.append(f"wheel:{delta_y}")
+        return True
+
+    def switch_virtual_desktop(self, delta: int) -> bool:
+        self.calls.append(f"vdesktop:{delta}")
+        return True
+
+    def find_window_by_title_prefix(self, prefix: str) -> int | None:
+        for w in self.windows:
+            if w.title.startswith(prefix):
+                return w.hwnd
+        return None
+
+
+def test_app_settings_validation_presets_and_roundtrip(tmp_path: Path) -> None:
+    s = AppSettings(
+        window_mode="tray_only",
+        pinch_sensitivity="strict",
+        close_to_tray=True,
+        minimize_to_tray=False,
+        hud_always_on_top=True,
+        grid="4x3",
+    )
+    cfg = VisionConfig()
+    s.apply_to_config(cfg)
+    assert cfg.show_preview is False
+    assert cfg.hud_always_on_top is True
+    assert cfg.pinch_ratio_enter == pytest.approx(PINCH_SENSITIVITY_PRESETS["strict"]["pinch_ratio_enter"])
+    assert cfg.pinch_enter_hold_ms == pytest.approx(80.0)
+
+    out = tmp_path / "vision_settings.json"
+    s.save(out)
+    loaded = AppSettings.load(out)
+    assert loaded == s
+
+    with pytest.raises(ValueError, match="window_mode"):
+        AppSettings(window_mode="invalid_mode").validate()
+    with pytest.raises(ValueError, match="pinch_sensitivity"):
+        AppSettings(pinch_sensitivity="ultra").validate()
+
+
+def test_gesture_bindings_disable_and_presets() -> None:
+    gb = GestureBindings()
+    assert gb.is_enabled(GestureId.FIST_HOLD) is True
+    gb.disable(GestureId.FIST_HOLD)
+    assert gb.is_enabled(GestureId.FIST_HOLD) is False
+    assert gb.get_action(GestureId.FIST_HOLD) == ActionId.NONE
+
+    gb.apply_preset("hyprland")
+    assert gb.get_action(GestureId.PALM_SWIPE_LEFT) == ActionId.WORKSPACE_PREV
+    assert gb.get_action(GestureId.PALM_SWIPE_RIGHT) == ActionId.WORKSPACE_NEXT
+
+    gb.disable_all()
+    assert all(not gb.is_enabled(g) for g in GestureId)
+
+
+def test_windows_backend_filtering_snapping_and_restore_stack() -> None:
+    api = _FakeWin32Api()
+    backend = WindowsBackend(dry_run=False, api=api)
+    assert backend.is_available() is True
+
+    mons = backend.get_monitors()
+    assert len(mons) == 2 and mons[0].focused is True
+
+    wins = backend.get_windows()
+    titles = [w.title for w in wins]
+    assert titles == ["Focused App", "Explorer"]
+
+    explorer = wins[1]
+    assert backend.snap_window_half(explorer, "left") is True
+    # Respects 1032px work_height (excludes 48px taskbar)
+    assert "pos:102:0:0,0,960,1032:" in "|".join(api.calls)
+    assert "focus:102" in api.calls
+
+    # Maximize -> move_window restores from zoomed first
+    assert backend.toggle_maximize(explorer) is True
+    assert 102 in api.zoomed
+    assert backend.move_window(explorer, 250, 120) is True
+    assert 102 not in api.zoomed
+
+    # Minimize + LIFO restore_minimized
+    assert backend.minimize_window(explorer) is True
+    assert backend.restore_minimized() is True
+    assert api.calls[-2:] == ["show:102:9", "focus:102"]
+
+    assert backend.click("left", double=True) is True
+    assert backend.scroll(-3) is True
+    assert backend.switch_workspace(1) is True
+    assert backend.set_window_topmost_by_title("Focused App", True) is True
+
+
+def test_tray_icon_and_controller_and_window_filtering() -> None:
+    for status in ("running", "paused", "dry_run", "stopped"):
+        img = create_tray_icon_image(status=status, size=32)
+        assert img.size == (32, 32)
+        assert img.mode == "RGBA"
+
+    tray = TrayController(callbacks=TrayCallbacks())
+    tray.update_status("paused", "Vision Paused")
+    assert tray._status == "paused"
+
+    wins = [
+        WindowInfo("0x1", "Vision Control Center", "Tk", 0, 0, 800, 600, 1),
+        WindowInfo("0x2", "Vision Mini", "Tk", 0, 0, 200, 100, 1),
+        WindowInfo("0x3", "Visual Studio Code", "Code", 100, 100, 900, 700, 1),
+    ]
+    ext = filter_external_windows(wins)
+    assert [w.title for w in ext] == ["Visual Studio Code"]
+
+
+def test_cli_settings_and_bindings_disable(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "vision.cli.VisionConfig",
+        lambda: VisionConfig(calibration_path=tmp_path / "calibration_profile.json"),
+    )
+    runner = CliRunner()
+
+    res_s = runner.invoke(
+        app,
+        ["settings", "--window-mode", "tray_only", "--pinch-sensitivity", "strict", "--always-on-top"],
+    )
+    assert res_s.exit_code == 0
+    saved_s = AppSettings.load(tmp_path / "vision_settings.json")
+    assert saved_s.window_mode == "tray_only"
+    assert saved_s.pinch_sensitivity == "strict"
+    assert saved_s.hud_always_on_top is True
+
+    res_b = runner.invoke(
+        app,
+        ["bindings", "--preset", "hyprland", "--disable", "fist_hold"],
+    )
+    assert res_b.exit_code == 0
+    assert "DISABLED" in res_b.stdout
+    saved_b = GestureBindings.load(tmp_path / "gesture_bindings.json")
+    assert saved_b.get_action(GestureId.FIST_HOLD) == ActionId.NONE
+    assert saved_b.get_action(GestureId.PALM_SWIPE_RIGHT) == ActionId.WORKSPACE_NEXT

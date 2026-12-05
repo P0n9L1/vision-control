@@ -1,0 +1,278 @@
+"""Unit tests for temporal micro-gesture recognizer."""
+
+import numpy as np
+
+from vision.bindings import ActionId, GestureBindings, GestureId
+from vision.config import VisionConfig
+from vision.perception.gesture_engine import GestureEngine, GestureEventType
+from vision.perception.tracker import (
+    HandObservation,
+    extract_hand_feature_vector,
+    extract_hand_observation,
+)
+
+
+def _make_hand(
+    pinch_ratio: float = 0.8,
+    pinch_xy: tuple[float, float] = (0.5, 0.5),
+    palm_xy: tuple[float, float] = (0.5, 0.5),
+    fingers: tuple[bool, bool, bool, bool] = (True, True, True, True),
+    is_tight_fist: bool = False,
+) -> HandObservation:
+    return HandObservation(
+        landmarks=np.zeros((21, 3), dtype=np.float32),
+        handedness="Right",
+        palm_size=0.15,
+        pinch_ratio=pinch_ratio,
+        pinch_midpoint=pinch_xy,
+        wrist_xy=palm_xy,
+        palm_center_xy=palm_xy,
+        fingers_extended=fingers,
+        is_tight_fist=is_tight_fist,
+    )
+
+
+def test_single_and_double_pinch():
+    cfg = VisionConfig(double_pinch_window_ms=300.0)
+    eng = GestureEngine(cfg)
+
+    # Single quick pinch (arming + latch >= 55ms -> release)
+    eng.update(_make_hand(pinch_ratio=0.22), 0.00)
+    eng.update(_make_hand(pinch_ratio=0.22), 0.06)
+    eng.update(_make_hand(pinch_ratio=0.70), 0.14)
+    # After double-pinch window expires, PINCH_CLICK fires
+    u = eng.update(_make_hand(pinch_ratio=0.70), 0.48)
+    assert u.event == GestureEventType.PINCH_CLICK
+
+    # Double pinch inside window fires DOUBLE_PINCH immediately on 2nd release
+    eng.update(_make_hand(pinch_ratio=0.22), 1.00)
+    eng.update(_make_hand(pinch_ratio=0.22), 1.06)
+    eng.update(_make_hand(pinch_ratio=0.70), 1.12)
+    eng.update(_make_hand(pinch_ratio=0.22), 1.18)
+    eng.update(_make_hand(pinch_ratio=0.22), 1.24)
+    u2 = eng.update(_make_hand(pinch_ratio=0.70), 1.30)
+    assert u2.event == GestureEventType.DOUBLE_PINCH
+
+
+def test_pinch_drag_start_move_end():
+    cfg = VisionConfig(
+        pinch_drag_threshold=0.04,
+        pinch_drag_hold_ms=200.0,
+        pinch_drag_exit_ratio=0.64,
+        pinch_release_grace_ms=100.0,
+        drag_hand_loss_grace_ms=200.0,
+    )
+    eng = GestureEngine(cfg)
+
+    # 1. Arm + latch pinch -> displacement triggers PINCH_DRAG_START -> MOVE -> transient glitch ignored -> sustained release -> END
+    eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.50, 0.50)), 0.00)
+    eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.50, 0.50)), 0.06)
+    u_start = eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.56, 0.53)), 0.11)
+    assert u_start.event == GestureEventType.PINCH_DRAG_START
+    assert u_start.gesture_id == GestureId.PINCH_DRAG
+    assert u_start.is_dragging and u_start.drag_dx > 0 and u_start.drag_dy > 0
+
+    u_move = eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.60, 0.51)), 0.15)
+    assert u_move.event == GestureEventType.PINCH_DRAG_MOVE
+    assert u_move.drag_dx > 0 and u_move.drag_dy < 0
+
+    # Brief oblique pinch jitter (0.72 for 40ms < 100ms grace) MUST NOT drop drag
+    u_glitch = eng.update(_make_hand(pinch_ratio=0.72, pinch_xy=(0.60, 0.51)), 0.18)
+    assert u_glitch.event == GestureEventType.NONE and u_glitch.is_dragging
+    u_resume = eng.update(_make_hand(pinch_ratio=0.45, pinch_xy=(0.62, 0.52)), 0.22)
+    assert u_resume.event == GestureEventType.PINCH_DRAG_MOVE and u_resume.is_dragging
+
+    # Sustained open fingers >= pinch_release_grace_ms triggers PINCH_DRAG_END
+    u_rel0 = eng.update(_make_hand(pinch_ratio=0.75, pinch_xy=(0.62, 0.52)), 0.26)
+    assert u_rel0.is_dragging
+    u_end = eng.update(_make_hand(pinch_ratio=0.75, pinch_xy=(0.62, 0.52)), 0.38)
+    assert u_end.event == GestureEventType.PINCH_DRAG_END
+
+    # 2. Stationary hold past pinch_drag_hold_ms triggers drag; brief hand-loss keeps hold, prolonged loss drops
+    eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.40, 0.40)), 1.00)
+    eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.40, 0.40)), 1.06)
+    u_hold = eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.40, 0.40)), 1.30)
+    assert u_hold.event == GestureEventType.PINCH_DRAG_START
+    u_lost_short = eng.update(None, 1.36)
+    assert u_lost_short.event == GestureEventType.NONE and u_lost_short.is_dragging
+    u_lost_end = eng.update(None, 1.62)
+    assert u_lost_end.event == GestureEventType.PINCH_DRAG_END
+
+
+def test_peace_scroll_and_steady_pause_hold():
+    cfg = VisionConfig(peace_scroll_threshold=0.035, pause_hold_ms=500.0, scroll_sensitivity=30.0)
+    eng = GestureEngine(cfg)
+    peace_fingers = (True, True, False, False)
+
+    # Steady peace hold -> pause toggle after 500ms
+    u1 = eng.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.50), fingers=peace_fingers), 0.00)
+    assert u1.event == GestureEventType.NONE
+    u2 = eng.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.50), fingers=peace_fingers), 0.25)
+    assert 0.4 <= u2.pause_progress <= 0.6
+    u3 = eng.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.50), fingers=peace_fingers), 0.55)
+    assert u3.event == GestureEventType.TOGGLE_PAUSE
+    assert u3.gesture_id == GestureId.PEACE_HOLD
+
+    # Peace vertical motion -> vertical scroll (not pause)
+    eng.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.50), fingers=peace_fingers), 1.50)
+    u_scr = eng.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.62), fingers=peace_fingers), 1.56)
+    assert u_scr.event == GestureEventType.PEACE_SCROLL
+    assert u_scr.gesture_id == GestureId.PEACE_SCROLL
+    assert u_scr.scroll_delta < 0
+    assert u_scr.pause_progress == 0.0
+
+
+def test_swipe_down_minimize():
+    cfg = VisionConfig(swipe_down_velocity=0.8)
+    eng = GestureEngine(cfg)
+
+    events = []
+    for i in range(6):
+        t = i * 0.03
+        y = 0.25 + i * 0.045  # fast downward palm motion
+        u = eng.update(_make_hand(pinch_ratio=0.9, palm_xy=(0.5, y)), t)
+        events.append(u.event)
+    assert GestureEventType.SWIPE_DOWN in events
+
+
+def test_fist_close_safety_hold():
+    cfg = VisionConfig(close_hold_ms=500.0)
+    eng = GestureEngine(cfg)
+    fist = _make_hand(pinch_ratio=0.7, fingers=(False, False, False, False), is_tight_fist=True)
+
+    u1 = eng.update(fist, 0.0)
+    assert u1.event == GestureEventType.NONE
+    u2 = eng.update(fist, 0.25)
+    assert 0.4 <= u2.close_progress <= 0.6
+    u3 = eng.update(fist, 0.55)
+    assert u3.event == GestureEventType.CLOSE_HOLD
+
+
+def test_relaxed_hand_does_not_trigger_close():
+    cfg = VisionConfig(close_hold_ms=500.0)
+    eng = GestureEngine(cfg)
+    relaxed = _make_hand(pinch_ratio=0.7, fingers=(False, False, False, False), is_tight_fist=False)
+
+    for i in range(25):
+        u = eng.update(relaxed, i * 0.05)
+        assert u.event == GestureEventType.NONE
+        assert u.close_progress == 0.0
+
+
+def _build_hand_landmarks(tight_fist: bool) -> np.ndarray:
+    lm = np.zeros((21, 3), dtype=np.float32)
+    lm[0] = [0.50, 0.80, 0.0]   # wrist
+    lm[5] = [0.44, 0.62, 0.0]   # index mcp
+    lm[9] = [0.50, 0.60, 0.0]   # middle mcp (palm_size = 0.20)
+    lm[13] = [0.55, 0.62, 0.0]  # ring mcp
+    lm[17] = [0.60, 0.65, 0.0]  # pinky mcp
+
+    if tight_fist:
+        # PIPs high, tips curled tightly back down toward MCPs; thumb tucked across PIPs
+        for mcp, pip, tip in ((5, 6, 8), (9, 10, 12), (13, 14, 16), (17, 18, 20)):
+            lm[pip] = [lm[mcp, 0], lm[mcp, 1] - 0.08, 0.0]
+            lm[tip] = [lm[mcp, 0], lm[mcp, 1] + 0.03, 0.0]
+        lm[4] = [0.47, 0.56, 0.0]
+    else:
+        # Relaxed resting curl: tips slightly past PIPs (<=1.1x) & well away from MCPs
+        for mcp, pip, tip in ((5, 6, 8), (9, 10, 12), (13, 14, 16), (17, 18, 20)):
+            lm[pip] = [lm[mcp, 0], lm[mcp, 1] - 0.10, 0.0]
+            lm[tip] = [lm[mcp, 0], lm[mcp, 1] - 0.14, 0.0]
+        lm[4] = [0.32, 0.66, 0.0]
+    return lm
+
+
+def test_extract_hand_observation_fist_vs_relaxed_and_feature_invariance():
+    relaxed_obs = extract_hand_observation(_build_hand_landmarks(tight_fist=False))
+    assert relaxed_obs.fingers_extended == (False, False, False, False)
+    assert relaxed_obs.is_tight_fist is False
+
+    fist_lm = _build_hand_landmarks(tight_fist=True)
+    fist_obs = extract_hand_observation(fist_lm)
+    assert fist_obs.is_tight_fist is True
+
+    f1 = extract_hand_feature_vector(fist_obs)
+    assert f1.shape == (78,)
+    assert f1.dtype == np.float32
+
+    # Translate and scale landmarks -> 78-d feature vector must remain identical
+    transformed_lm = fist_lm * 1.45 + np.array([0.12, -0.08, 0.03], dtype=np.float32)
+    f2 = extract_hand_feature_vector(extract_hand_observation(transformed_lm))
+    assert np.allclose(f1, f2, atol=1e-4)
+
+
+def test_single_frame_pinch_spike_is_rejected():
+    cfg = VisionConfig(pinch_enter_hold_ms=55.0)
+    eng = GestureEngine(cfg)
+
+    u_arm = eng.update(_make_hand(pinch_ratio=0.20), 0.00)
+    assert not u_arm.is_pinching
+    assert u_arm.label == "pinch_arming"
+
+    u_rel = eng.update(_make_hand(pinch_ratio=0.75), 0.02)
+    assert not u_rel.is_pinching
+    assert u_rel.event == GestureEventType.NONE
+
+    u_late = eng.update(_make_hand(pinch_ratio=0.75), 0.60)
+    assert u_late.event == GestureEventType.NONE
+
+
+def test_fist_closing_does_not_trigger_false_pinch():
+    cfg = VisionConfig()
+    eng = GestureEngine(cfg)
+    fist_tight = _make_hand(
+        pinch_ratio=0.20,
+        fingers=(False, False, False, False),
+        is_tight_fist=True,
+    )
+    u1 = eng.update(fist_tight, 0.00)
+    u2 = eng.update(fist_tight, 0.10)
+    assert not u1.is_pinching and not u2.is_pinching
+    assert u2.label == "close_hold"
+
+
+def test_neural_non_pinch_probs_block_false_pinch():
+    cfg = VisionConfig(pinch_neural_enter_prob=0.60, pinch_enter_hold_ms=40.0)
+    eng = GestureEngine(cfg)
+
+    # Simulate GestureNet classifying hand as mostly open_palm/idle even if geometric ratio looks tight
+    eng._predict_probs = lambda _h: np.array([0.50, 0.15, 0.05, 0.25, 0.05], dtype=np.float32)  # type: ignore[method-assign]
+    u1 = eng.update(_make_hand(pinch_ratio=0.20), 0.00)
+    u2 = eng.update(_make_hand(pinch_ratio=0.20), 0.08)
+    assert not u1.is_pinching and not u2.is_pinching
+
+    # When neural p_pinch clears threshold cleanly, pinch latches
+    eng._predict_probs = lambda _h: np.array([0.05, 0.85, 0.02, 0.05, 0.03], dtype=np.float32)  # type: ignore[method-assign]
+    eng.update(_make_hand(pinch_ratio=0.20), 0.20)
+    u_ok = eng.update(_make_hand(pinch_ratio=0.20), 0.26)
+    assert u_ok.is_pinching
+
+
+def test_disabled_gestures_suppress_events_and_speed_up_single_pinch():
+    cfg = VisionConfig(double_pinch_window_ms=400.0, close_hold_ms=300.0)
+    gb = GestureBindings()
+    gb.disable(GestureId.FIST_HOLD)
+    gb.disable(GestureId.DOUBLE_PINCH)
+    gb.disable(GestureId.PINCH_DRAG)
+    eng = GestureEngine(cfg, bindings=gb)
+
+    # 1. Fist disabled -> zero close_progress and zero CLOSE_HOLD
+    fist = _make_hand(pinch_ratio=0.70, fingers=(False, False, False, False), is_tight_fist=True)
+    u_fist = eng.update(fist, 0.00)
+    u_fist2 = eng.update(fist, 0.40)
+    assert u_fist.close_progress == 0.0 and u_fist2.close_progress == 0.0
+    assert u_fist2.event == GestureEventType.NONE
+
+    # 2. Double pinch disabled -> single PINCH_CLICK fires immediately on release (no 400ms wait)
+    eng.update(_make_hand(pinch_ratio=0.22), 1.00)
+    eng.update(_make_hand(pinch_ratio=0.22), 1.06)
+    u_click = eng.update(_make_hand(pinch_ratio=0.75), 1.12)
+    assert u_click.event == GestureEventType.PINCH_CLICK
+    assert u_click.gesture_id == GestureId.PINCH_CLICK
+
+    # 3. All pinch gestures disabled -> pinch never arms or latches
+    gb.disable(GestureId.PINCH_CLICK)
+    u_dis1 = eng.update(_make_hand(pinch_ratio=0.20), 2.00)
+    u_dis2 = eng.update(_make_hand(pinch_ratio=0.20), 2.08)
+    assert not u_dis1.is_pinching and not u_dis2.is_pinching
+    assert u_dis2.event == GestureEventType.NONE
