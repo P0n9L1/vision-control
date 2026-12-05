@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+import time
 
+import numpy as np
 import pytest
 from typer.testing import CliRunner
 
+from vision.app_gui import VisionRuntimeSession, parse_camera_choice
 from vision.bindings import ActionId, GestureBindings, GestureId
 from vision.cli import app
 from vision.config import VisionConfig
@@ -242,3 +245,72 @@ def test_cli_settings_and_bindings_disable(tmp_path: Path, monkeypatch) -> None:
     saved_b = GestureBindings.load(tmp_path / "gesture_bindings.json")
     assert saved_b.get_action(GestureId.FIST_HOLD) == ActionId.NONE
     assert saved_b.get_action(GestureId.PALM_SWIPE_RIGHT) == ActionId.WORKSPACE_NEXT
+
+
+def test_parse_camera_choice_and_repeated_session_restart(tmp_path: Path, monkeypatch) -> None:
+    assert parse_camera_choice("auto") == "auto"
+    assert parse_camera_choice("2: HD Webcam") == "2"
+    assert parse_camera_choice("0") == "0"
+    assert parse_camera_choice("  ") == "auto"
+
+    cap_events: list[str] = []
+    tracker_events: list[str] = []
+
+    class _FakeCap:
+        def read(self):
+            return True, np.zeros((240, 320, 3), dtype=np.uint8)
+
+        def release(self):
+            cap_events.append("released")
+
+    class _FakeTracker:
+        def __init__(self, *_args, **_kwargs):
+            tracker_events.append("opened")
+
+        def process(self, _frame, _now):
+            return None, None
+
+        def close(self):
+            tracker_events.append("closed")
+
+    class _FakePersonalEst:
+        feature_mode = "personal_v3"
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+    monkeypatch.setattr("vision.app_gui.ensure_mediapipe_models", lambda _d: (tmp_path / "f.task", tmp_path / "h.task"))
+    monkeypatch.setattr("vision.app_gui.list_cameras", lambda: [(0, "Mock Cam")])
+    monkeypatch.setattr("vision.app_gui.open_camera", lambda *_a, **_k: _FakeCap())
+    monkeypatch.setattr("vision.app_gui.MediaPipeTracker", _FakeTracker)
+    monkeypatch.setattr("vision.app_gui.GazeEstimator", lambda *_a, **_k: object())
+    monkeypatch.setattr("vision.app_gui.PersonalGazeEstimator", _FakePersonalEst)
+
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True)
+    (models_dir / "personal_gazenet.onnx").write_bytes(b"dummy")
+
+    cfg = VisionConfig(models_dir=models_dir, calibration_path=tmp_path / "calibration_profile.json")
+    sess = VisionRuntimeSession(
+        settings=AppSettings(window_mode="compact_hud"),
+        bindings=GestureBindings(),
+        config=cfg,
+        mock=True,
+    )
+
+    for cycle in range(2):
+        sess.start()
+        deadline = time.monotonic() + 2.0
+        hud = None
+        while time.monotonic() < deadline:
+            hud = sess.pop_latest_hud_bgr()
+            if hud is not None:
+                break
+            time.sleep(0.01)
+        assert hud is not None, f"HUD frame not produced in cycle {cycle}"
+        assert sess.stop(timeout=2.0) is True
+        assert sess.is_alive is False
+
+    assert cap_events == ["released", "released"]
+    assert tracker_events == ["opened", "closed", "opened", "closed"]
+

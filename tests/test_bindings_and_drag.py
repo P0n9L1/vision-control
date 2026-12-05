@@ -63,7 +63,7 @@ def test_controller_hand_drag_window_even_when_gaze_moves():
         drag_gain_y=1.0,
     )
     backend = MockOSBackend()
-    ctrl = VisionController(backend, cfg, gesture_engine=GestureEngine(cfg, onnx_path=None))
+    ctrl = VisionController(backend, cfg, gesture_engine=GestureEngine(cfg, onnx_path=None), bindings=GestureBindings())
 
     wins = backend.get_windows()
     target_w = next(w for w in wins if w.address == "0x2")
@@ -99,7 +99,7 @@ def test_controller_peace_scroll_and_snap_halves():
         gesture_cooldown_ms=50.0,
     )
     backend = MockOSBackend()
-    ctrl = VisionController(backend, cfg, gesture_engine=GestureEngine(cfg, onnx_path=None))
+    ctrl = VisionController(backend, cfg, gesture_engine=GestureEngine(cfg, onnx_path=None), bindings=GestureBindings())
 
     # Peace vertical motion scrolls 0x2
     peace_f = (True, True, False, False)

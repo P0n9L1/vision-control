@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from vision.bindings import GestureBindings
 from vision.config import VisionConfig
 from vision.controller import VisionController
 from vision.os_backend.mock import MockOSBackend
@@ -51,7 +52,7 @@ def _hand(
 def test_controller_look_and_pinch_focus_then_minimize():
     backend = MockOSBackend()
     cfg = VisionConfig(double_pinch_window_ms=250.0, swipe_down_velocity=0.8)
-    ctrl = VisionController(backend, cfg, gesture_engine=GestureEngine(cfg, onnx_path=None))
+    ctrl = VisionController(backend, cfg, gesture_engine=GestureEngine(cfg, onnx_path=None), bindings=GestureBindings())
 
     # Look at Terminal window (0x2: x=960..1910, y=40..550) and pinch -> focuses 0x2
     wins = backend.get_windows()

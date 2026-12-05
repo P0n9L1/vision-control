@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from vision.bindings import GestureBindings
 from vision.config import VisionConfig
 from vision.controller import VisionController
 from vision.os_backend.base import WindowInfo
@@ -141,7 +142,7 @@ def test_empty_desktop_selection_and_layout_cache_invalidation():
 def test_controller_focuses_bound_window_via_snap_override():
     cfg = VisionConfig(dry_run=False, auto_focus_on_gaze=False, double_pinch_window_ms=250.0)
     backend = MockOSBackend()
-    ctrl = VisionController(backend=backend, config=cfg, gesture_engine=GestureEngine(cfg, onnx_path=None))
+    ctrl = VisionController(backend=backend, config=cfg, gesture_engine=GestureEngine(cfg, onnx_path=None), bindings=GestureBindings())
     wins = backend.get_windows()
 
     grid = ZoneGrid(1920, 1080, cols=6, rows=4)
