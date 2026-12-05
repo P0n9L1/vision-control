@@ -8,7 +8,7 @@ import numpy as np
 
 from vision.bindings import GestureBindings
 from vision.config import VisionConfig
-from vision.controller import VisionController
+from vision.controller import MouseYieldGuard, VisionController
 from vision.os_backend.mock import MockOSBackend
 from vision.perception.collector import (
     POSTURE_PROMPTS,
@@ -208,3 +208,24 @@ def test_head_sweep_9_points_and_vertical_posture_prompts():
     assert len(POSTURE_PROMPTS) >= 6
     assert "HIGHER" in POSTURE_PROMPTS[4]
     assert "LOWER" in POSTURE_PROMPTS[5]
+
+
+def test_mouse_yield_guard_backs_off_on_physical_mouse_movement():
+    guard = MouseYieldGuard(move_threshold_px=45.0, yield_seconds=2.0)
+
+    # First frame sets initial cursor target -> allowed
+    assert guard.should_move_cursor((100.0, 100.0), (500, 500), now=0.0) is True
+    # Slight jitter (< 45 px) keeps gaze cursor active
+    assert guard.should_move_cursor((505.0, 502.0), (600, 500), now=0.05) is True
+
+    # User moves physical mouse >= 45 px -> guard backs off immediately
+    assert guard.should_move_cursor((900.0, 500.0), (300, 300), now=0.20) is False
+    assert guard.is_yielding(now=0.25) is True
+
+    # Moving physical mouse again extends the yield window
+    assert guard.should_move_cursor((980.0, 520.0), (300, 300), now=1.50) is False
+    assert guard.should_move_cursor((985.0, 522.0), (300, 300), now=2.80) is False
+
+    # After 2.0s of physical mouse stillness (since 1.50), gaze cursor resumes cleanly
+    assert guard.is_yielding(now=3.60) is False
+    assert guard.should_move_cursor((985.0, 522.0), (300, 300), now=3.60) is True

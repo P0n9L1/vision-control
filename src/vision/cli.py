@@ -29,7 +29,7 @@ from vision.bindings import (
     GestureId,
 )
 from vision.config import VisionConfig
-from vision.controller import VisionController
+from vision.controller import MouseYieldGuard, VisionController
 from vision.filters import ScreenGazeFilter
 from vision.os_backend import HyprlandBackend, WindowsBackend, create_os_backend
 from vision.perception import (
@@ -563,6 +563,7 @@ def run(
     last_win_zone: WindowZoneUpdate | None = None
     prev_t = time.monotonic()
     fps = 30.0
+    mouse_guard = MouseYieldGuard()
 
     try:
         while not tray_quit_requested:
@@ -634,7 +635,11 @@ def run(
             state = controller.step(last_gaze_xy, hand, windows, now, snap_override=snap_override)
 
             if cur_trace_cursor and not state.paused and last_gaze_xy is not None:
-                backend.move_cursor(int(last_gaze_xy[0]), int(last_gaze_xy[1]))
+                target_xy = (int(last_gaze_xy[0]), int(last_gaze_xy[1]))
+                if mouse_guard.should_move_cursor(backend.get_cursor_position(), target_xy, now):
+                    backend.move_cursor(*target_xy)
+            else:
+                mouse_guard.reset()
 
             if hud_visible:
                 hud_mode_label = (

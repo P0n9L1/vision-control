@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import math
 
 from vision.bindings import ActionId, GestureBindings
 from vision.config import VisionConfig
@@ -50,6 +51,47 @@ def clamp_window_to_monitor(
     min_y = float(mon.y)
     max_y = float(mon.y + max(0, mon.logical_height - min_visible_px))
     return min(max(x, min_x), max_x), min(max(y, min_y), max_y)
+
+
+class MouseYieldGuard:
+    """Automatically yields OS cursor control when the user moves their physical mouse."""
+
+    def __init__(self, move_threshold_px: float = 45.0, yield_seconds: float = 2.5) -> None:
+        self.move_threshold_px = float(move_threshold_px)
+        self.yield_seconds = float(yield_seconds)
+        self._last_known_cursor: tuple[float, float] | None = None
+        self._yield_until: float = -1.0
+
+    def reset(self) -> None:
+        self._last_known_cursor = None
+        self._yield_until = -1.0
+
+    def is_yielding(self, now: float) -> bool:
+        return now < self._yield_until
+
+    def should_move_cursor(
+        self,
+        current_cursor: tuple[float, float] | None,
+        target_xy: tuple[int, int],
+        now: float,
+    ) -> bool:
+        if current_cursor is not None and self._last_known_cursor is not None:
+            dist = math.hypot(
+                current_cursor[0] - self._last_known_cursor[0],
+                current_cursor[1] - self._last_known_cursor[1],
+            )
+            if dist >= self.move_threshold_px:
+                self._yield_until = now + self.yield_seconds
+                self._last_known_cursor = (float(current_cursor[0]), float(current_cursor[1]))
+                return False
+
+        if now < self._yield_until:
+            if current_cursor is not None:
+                self._last_known_cursor = (float(current_cursor[0]), float(current_cursor[1]))
+            return False
+
+        self._last_known_cursor = (float(target_xy[0]), float(target_xy[1]))
+        return True
 
 
 class VisionController:

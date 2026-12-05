@@ -23,7 +23,7 @@ from vision.bindings import (
     GestureId,
 )
 from vision.config import VisionConfig
-from vision.controller import VisionController
+from vision.controller import MouseYieldGuard, VisionController
 from vision.filters import ScreenGazeFilter
 from vision.os_backend import HyprlandBackend, create_os_backend
 from vision.perception import (
@@ -350,6 +350,7 @@ class VisionRuntimeSession:
             prev_t = time.monotonic()
             fps = 30.0
             prev_paused = controller.paused
+            mouse_guard = MouseYieldGuard()
 
             while not self._stop_event.is_set():
                 ok, frame = cap.read()
@@ -423,7 +424,11 @@ class VisionRuntimeSession:
                     self._notify_status()
 
                 if trace_cursor and not state.paused and last_gaze_xy is not None:
-                    backend.move_cursor(int(last_gaze_xy[0]), int(last_gaze_xy[1]))
+                    target_xy = (int(last_gaze_xy[0]), int(last_gaze_xy[1]))
+                    if mouse_guard.should_move_cursor(backend.get_cursor_position(), target_xy, now):
+                        backend.move_cursor(*target_xy)
+                else:
+                    mouse_guard.reset()
 
                 if show_hud and not self._stop_event.is_set():
                     gaze_mode = (
@@ -517,6 +522,8 @@ class VisionDesktopApp:
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close_request)
         self.root.bind("<Unmap>", self._on_unmap)
+        self.root.bind("<KeyPress-Pause>", lambda _e: self._toggle_pause())
+        self.root.bind("<KeyPress-p>", self._on_root_pause_key)
         self.root.after(80, self._drain_ui_queue)
         self.root.after(33, self._poll_hud_frame)
 
@@ -1036,6 +1043,20 @@ class VisionDesktopApp:
         if self.session is not None and self.session.is_alive:
             self.session.toggle_pause()
             self._refresh_status_bar()
+
+    def _on_root_pause_key(self, event) -> None:
+        w = getattr(event, "widget", None)
+        if w is not None:
+            cls = w.winfo_class()
+            if cls in ("Entry", "TEntry", "Text"):
+                return
+            if cls == "TCombobox":
+                try:
+                    if str(w.cget("state")) != "readonly":
+                        return
+                except tk.TclError:
+                    return
+        self._toggle_pause()
 
     def _toggle_hud(self) -> None:
         if self.session is not None and self.session.is_alive:
