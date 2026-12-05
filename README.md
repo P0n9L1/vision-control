@@ -5,6 +5,8 @@
 ![Platforms](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux%20(Hyprland)-0ea5e9)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
+**English** | [Русский](README.ru.md)
+
 Hands-free desktop window management powered by a standard webcam — look at a window to select it, and pinch, swipe, or scroll with natural hand micro-gestures.  
 Combines posture-invariant neural gaze estimation (`PersonalGazeNet` / `GazeNet`), Z-order-aware **Dynamic Window-to-Grid Binding**, and temporal hand gesture filtering (`GestureNet` + hysteresis state machine) on **Windows 10/11** and **Linux / Hyprland**.
 
