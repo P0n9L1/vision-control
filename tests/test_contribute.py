@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import sys
 import zipfile
 
 import numpy as np
@@ -208,4 +209,7 @@ def test_cli_inspect_contrib_and_restore_minimized(tmp_path: Path) -> None:
 
     restore_res = runner.invoke(app, ["restore-minimized", "--mock"])
     assert restore_res.exit_code == 0
-    assert "special:vision_minimized" in restore_res.stdout
+    if sys.platform == "win32":
+        assert "Restored last minimized window" in restore_res.stdout
+    else:
+        assert "special:vision_minimized" in restore_res.stdout
