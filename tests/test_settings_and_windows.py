@@ -330,3 +330,105 @@ def test_parse_camera_choice_and_repeated_session_restart(tmp_path: Path, monkey
     assert cap_events == ["released", "released"]
     assert tracker_events == ["opened", "closed", "opened", "closed"]
 
+
+def test_win32_ctypes_dll_signatures_configure_64bit_types():
+    import ctypes
+    from vision.os_backend.windows import _configure_win32_api_dlls
+    from vision.tray import _configure_win32_tray_dlls
+
+    class _FakeFn:
+        argtypes = None
+        restype = None
+
+    class _FakeDll:
+        def __init__(self, names: tuple[str, ...]) -> None:
+            for n in names:
+                setattr(self, n, _FakeFn())
+
+    tray_user32 = _FakeDll(
+        (
+            "DefWindowProcW",
+            "RegisterClassW",
+            "CreateWindowExW",
+            "DestroyWindow",
+            "PostQuitMessage",
+            "PostMessageW",
+            "LoadIconW",
+            "CreatePopupMenu",
+            "AppendMenuW",
+            "GetCursorPos",
+            "SetForegroundWindow",
+            "TrackPopupMenu",
+            "DestroyMenu",
+            "GetMessageW",
+            "TranslateMessage",
+            "DispatchMessageW",
+        )
+    )
+    tray_kernel32 = _FakeDll(("GetModuleHandleW",))
+    tray_shell32 = _FakeDll(("Shell_NotifyIconW",))
+    _configure_win32_tray_dlls(tray_user32, tray_kernel32, tray_shell32)
+
+    assert tray_user32.DefWindowProcW.argtypes == [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_size_t, ctypes.c_ssize_t]
+    assert tray_user32.DefWindowProcW.restype is ctypes.c_ssize_t
+    assert tray_user32.CreateWindowExW.restype is ctypes.c_void_p
+    assert tray_user32.PostMessageW.argtypes == [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_size_t, ctypes.c_ssize_t]
+    assert tray_kernel32.GetModuleHandleW.restype is ctypes.c_void_p
+    assert tray_shell32.Shell_NotifyIconW.argtypes == [ctypes.c_uint32, ctypes.c_void_p]
+
+    api_user32 = _FakeDll(
+        (
+            "SetProcessDpiAwarenessContext",
+            "SetProcessDPIAware",
+            "EnumDisplayMonitors",
+            "GetMonitorInfoW",
+            "GetWindowRect",
+            "GetForegroundWindow",
+            "EnumWindows",
+            "IsWindowVisible",
+            "IsIconic",
+            "GetWindowLongW",
+            "InternalGetWindowText",
+            "GetClassNameW",
+            "MonitorFromWindow",
+            "GetCursorPos",
+            "IsWindow",
+            "IsZoomed",
+            "BringWindowToTop",
+            "SetForegroundWindow",
+            "GetWindowThreadProcessId",
+            "AttachThreadInput",
+            "ShowWindow",
+            "SetWindowPos",
+            "PostMessageW",
+            "SetCursorPos",
+            "SendInput",
+        )
+    )
+    api_kernel32 = _FakeDll(("GetCurrentThreadId",))
+    api_dwmapi = _FakeDll(("DwmGetWindowAttribute",))
+    _configure_win32_api_dlls(api_user32, api_kernel32, api_dwmapi)
+
+    assert api_user32.InternalGetWindowText.argtypes == [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+    assert api_user32.GetForegroundWindow.restype is ctypes.c_void_p
+    assert api_user32.MonitorFromWindow.restype is ctypes.c_void_p
+    assert api_user32.SetWindowPos.argtypes[:2] == [ctypes.c_void_p, ctypes.c_void_p]
+    assert api_user32.SendInput.argtypes == [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int]
+    assert api_dwmapi.DwmGetWindowAttribute.argtypes == [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
+
+
+def test_session_pop_latest_hud_does_not_contend_on_controller_lock():
+    sess = VisionRuntimeSession(
+        settings=AppSettings(window_mode="compact_hud"),
+        bindings=GestureBindings(),
+        mock=True,
+    )
+    sample = np.zeros((16, 16, 3), dtype=np.uint8)
+    with sess._lock:
+        with sess._hud_lock:
+            sess._latest_hud_bgr = sample
+        # Holding controller lock must NOT block UI thread popping HUD frames
+        popped = sess.pop_latest_hud_bgr()
+    assert popped is sample
+    assert sess.pop_latest_hud_bgr() is None
+

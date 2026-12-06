@@ -40,17 +40,21 @@ def list_cameras(max_probe: int = 5) -> list[tuple[int, str]]:
         return list_v4l2_cameras()
     if sys.platform == "win32":
         cams: list[tuple[int, str]] = []
+        consecutive_misses = 0
         for idx in range(max_probe):
             cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+            if not cap.isOpened() and idx == 0 and not cams:
+                cap.release()
+                cap = cv2.VideoCapture(idx)
             if cap.isOpened():
                 cams.append((idx, f"Camera {idx}"))
                 cap.release()
-                continue
-            cap.release()
-            cap = cv2.VideoCapture(idx)
-            if cap.isOpened():
-                cams.append((idx, f"Camera {idx}"))
-            cap.release()
+                consecutive_misses = 0
+            else:
+                cap.release()
+                consecutive_misses += 1
+                if (cams and consecutive_misses >= 1) or consecutive_misses >= 2:
+                    break
         return cams
     return []
 

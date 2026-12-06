@@ -88,6 +88,7 @@ class VisionRuntimeSession:
         self.on_stopped = on_stopped
 
         self._lock = threading.Lock()
+        self._hud_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -126,7 +127,7 @@ class VisionRuntimeSession:
         return "running"
 
     def pop_latest_hud_bgr(self) -> np.ndarray | None:
-        with self._lock:
+        with self._hud_lock:
             frame = self._latest_hud_bgr
             self._latest_hud_bgr = None
             return frame
@@ -183,15 +184,19 @@ class VisionRuntimeSession:
     def set_hud_visible(self, visible: bool) -> None:
         with self._lock:
             self._hud_visible = bool(visible)
-            if not self._hud_visible:
+            hide = not self._hud_visible
+        if hide:
+            with self._hud_lock:
                 self._latest_hud_bgr = None
 
     def toggle_hud_visible(self) -> bool:
         with self._lock:
             self._hud_visible = not self._hud_visible
-            if not self._hud_visible:
+            vis = self._hud_visible
+        if not vis:
+            with self._hud_lock:
                 self._latest_hud_bgr = None
-            return self._hud_visible
+        return vis
 
     def restore_minimized(self) -> bool:
         return self._backend.restore_minimized()
@@ -204,7 +209,7 @@ class VisionRuntimeSession:
             return
         self._stop_event.clear()
         self._last_error = None
-        with self._lock:
+        with self._hud_lock:
             self._latest_hud_bgr = None
         self._thread = threading.Thread(target=self._run_loop, name="vision-runtime", daemon=True)
         self._thread.start()
@@ -213,7 +218,7 @@ class VisionRuntimeSession:
         self._stop_event.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
-        with self._lock:
+        with self._hud_lock:
             self._latest_hud_bgr = None
         alive = self.is_alive
         if not alive:
@@ -252,9 +257,21 @@ class VisionRuntimeSession:
             if self._stop_event.is_set():
                 return
 
-            cams = list_cameras()
-            cam_idx, _ = resolve_camera_index(parse_camera_choice(self.settings.camera), cams)
-            cap = open_camera(cam_idx, self.cfg.frame_width, self.cfg.frame_height, self.cfg.target_fps)
+            cam_sel = parse_camera_choice(self.settings.camera)
+            if cam_sel.isdigit():
+                cam_idx = int(cam_sel)
+                cap = open_camera(cam_idx, self.cfg.frame_width, self.cfg.frame_height, self.cfg.target_fps)
+            elif sys.platform == "win32" and cam_sel.lower() == "auto":
+                try:
+                    cap = open_camera(0, self.cfg.frame_width, self.cfg.frame_height, self.cfg.target_fps)
+                except RuntimeError:
+                    cams = list_cameras()
+                    cam_idx, _ = resolve_camera_index(cam_sel, cams)
+                    cap = open_camera(cam_idx, self.cfg.frame_width, self.cfg.frame_height, self.cfg.target_fps)
+            else:
+                cams = list_cameras()
+                cam_idx, _ = resolve_camera_index(cam_sel, cams)
+                cap = open_camera(cam_idx, self.cfg.frame_width, self.cfg.frame_height, self.cfg.target_fps)
             if self._stop_event.is_set():
                 return
 
@@ -454,13 +471,13 @@ class VisionRuntimeSession:
                         window_zone_update=last_win_zone if cur_mode == "zones" else None,
                         zone_grid=zone_grid if cur_mode == "zones" else None,
                     )
-                    with self._lock:
+                    with self._hud_lock:
                         self._latest_hud_bgr = hud
         except Exception as exc:  # noqa: BLE001
             self._last_error = str(exc)
         finally:
             self._running = False
-            with self._lock:
+            with self._hud_lock:
                 self._latest_hud_bgr = None
             if cap is not None:
                 try:
@@ -488,6 +505,7 @@ class VisionDesktopApp:
         self.settings = AppSettings.load_or_default(self.cfg.settings_path)
         self.settings.apply_to_config(self.cfg)
         self.bindings = GestureBindings.load_or_default(self.cfg.gesture_bindings_path)
+        self._default_backend_name = type(create_os_backend(dry_run=True)).__name__
 
         self.root = tk.Tk()
         self.root.title(CONTROL_CENTER_TITLE)
@@ -642,10 +660,12 @@ class VisionDesktopApp:
         except tk.TclError:
             pass
         applied = True
-        is_hypr = False
-        if self.session is not None:
-            is_hypr = isinstance(self.session._backend, HyprlandBackend)
-            applied = self.session.set_hud_topmost(want_top)
+        is_hypr = self.session is not None and isinstance(self.session._backend, HyprlandBackend)
+        if is_hypr:
+            try:
+                applied = self.session.set_hud_topmost(want_top)
+            except Exception:
+                applied = False
         if not applied and is_hypr and self._hud_topmost_retries < 45:
             self._hud_topmost_retries += 1
             self._hud_topmost_state = None
@@ -679,23 +699,28 @@ class VisionDesktopApp:
     def _poll_hud_frame(self) -> None:
         if self._quitting:
             return
-        sess = self.session
-        if sess is None or not sess.is_alive or not sess.hud_visible:
-            if self._hud_window is not None:
-                self._destroy_hud_window()
-        else:
-            if self._hud_window is not None:
-                self._sync_hud_topmost()
-            bgr = sess.pop_latest_hud_bgr()
-            if bgr is not None:
-                self._ensure_hud_window()
-                if self._hud_label is not None:
-                    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                    pil_img = Image.fromarray(rgb)
-                    photo = ImageTk.PhotoImage(image=pil_img)
-                    self._hud_label.configure(image=photo)
-                    self._hud_photo = photo
-        self.root.after(33, self._poll_hud_frame)
+        try:
+            sess = self.session
+            if sess is None or not sess.is_alive or not sess.hud_visible:
+                if self._hud_window is not None:
+                    self._destroy_hud_window()
+            else:
+                if self._hud_window is not None:
+                    self._sync_hud_topmost()
+                bgr = sess.pop_latest_hud_bgr()
+                if bgr is not None:
+                    self._ensure_hud_window()
+                    if self._hud_label is not None:
+                        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                        pil_img = Image.fromarray(rgb)
+                        photo = ImageTk.PhotoImage(image=pil_img)
+                        self._hud_label.configure(image=photo)
+                        self._hud_photo = photo
+        except Exception:
+            pass
+        finally:
+            if not self._quitting:
+                self.root.after(33, self._poll_hud_frame)
 
     def _on_hud_close_request(self) -> None:
         if self.settings.close_to_tray and self.session is not None and self.session.is_alive:
@@ -827,9 +852,15 @@ class VisionDesktopApp:
         self.var_mirror = tk.BooleanVar()
         self.var_start_paused = tk.BooleanVar()
 
-        self._camera_choices = ["auto"] + [f"{i}: {name}" for i, name in list_cameras()]
+        if sys.platform == "win32":
+            self._camera_choices = ["auto", "0", "1"]
+        else:
+            self._camera_choices = ["auto"] + [f"{i}: {name}" for i, name in list_cameras()]
         ttk.Label(gaze_box, text="Camera:").grid(row=0, column=0, sticky="w", padx=6, pady=4)
-        ttk.Combobox(gaze_box, textvariable=self.var_camera, values=self._camera_choices, width=20).grid(row=0, column=1, sticky="w", padx=6, pady=4)
+        self.cam_combo = ttk.Combobox(gaze_box, textvariable=self.var_camera, values=self._camera_choices, width=20)
+        self.cam_combo.grid(row=0, column=1, sticky="w", padx=6, pady=4)
+        if sys.platform == "win32":
+            threading.Thread(target=self._probe_cameras_async, name="vision-cam-probe", daemon=True).start()
         ttk.Label(gaze_box, text="Target Mode:").grid(row=0, column=2, sticky="w", padx=12, pady=4)
         ttk.Combobox(gaze_box, textvariable=self.var_mode, values=["zones", "cursor"], state="readonly", width=12).grid(row=0, column=3, sticky="w", padx=6, pady=4)
         ttk.Label(gaze_box, text="Zone Grid:").grid(row=0, column=4, sticky="w", padx=12, pady=4)
@@ -882,6 +913,20 @@ class VisionDesktopApp:
         ttk.Button(row2, text="Restore Minimized Windows", command=self._restore_minimized).pack(side="left", padx=4)
         ttk.Button(row2, text="Reset Settings & Bindings to Default", command=self._reset_all).pack(side="left", padx=4)
 
+    def _probe_cameras_async(self) -> None:
+        try:
+            cams = list_cameras()
+        except Exception:
+            return
+        choices = ["auto"] + [f"{i}: {name}" for i, name in cams]
+
+        def _apply() -> None:
+            self._camera_choices = choices
+            if hasattr(self, "cam_combo"):
+                self.cam_combo.configure(values=choices)
+
+        self._enqueue(_apply)
+
     def _sync_ui_from_data(self) -> None:
         for gid, (en_var, act_var) in self._binding_vars.items():
             aid = self.bindings.get_action(gid)
@@ -919,9 +964,8 @@ class VisionDesktopApp:
         self.var_close_ms.set(f"{s.close_hold_ms:.0f}")
         self.var_pause_ms.set(f"{s.pause_hold_ms:.0f}")
 
-        backend = create_os_backend(dry_run=True)
         lines = [
-            f"Platform: {sys.platform} | OS Backend: {type(backend).__name__}",
+            f"Platform: {sys.platform} | OS Backend: {self._default_backend_name}",
             f"Tray Support: {'Active' if self._tray_active else 'Unavailable (install pystray on Linux)'}",
         ]
         if sys.platform.startswith("linux"):
@@ -1106,7 +1150,7 @@ class VisionDesktopApp:
 
     def _refresh_status_bar(self) -> None:
         st = self.session.status_state() if (self.session is not None and self.session.is_alive) else "stopped"
-        backend_txt = self.session.backend_label if self.session is not None else type(create_os_backend(dry_run=True)).__name__
+        backend_txt = self.session.backend_label if self.session is not None else self._default_backend_name
         self.status_var.set(f"Status: {st.upper()} | Backend: {backend_txt}")
         self.run_btn.configure(text="Stop" if st != "stopped" else "Start")
         self.pause_btn.configure(text="Resume" if st == "paused" else "Pause")

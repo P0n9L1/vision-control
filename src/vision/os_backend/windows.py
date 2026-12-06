@@ -5,7 +5,7 @@ from __future__ import annotations
 import ctypes
 from dataclasses import dataclass
 import sys
-from typing import Protocol
+from typing import Any, Protocol
 
 from vision.os_backend.base import MonitorInfo, OSBackend, WindowInfo
 
@@ -78,15 +78,116 @@ class Win32ApiProtocol(Protocol):
     def find_window_by_title_prefix(self, prefix: str) -> int | None: ...
 
 
+def _configure_win32_api_dlls(user32: Any, kernel32: Any, dwmapi: Any = None) -> None:
+    """Configure 64-bit-safe ctypes argtypes/restype for Win32, DWM, and SendInput APIs."""
+    c_hwnd = ctypes.c_void_p
+    c_ptr = ctypes.c_void_p
+    c_uint = ctypes.c_uint32
+    c_dword = ctypes.c_uint32
+    c_int = ctypes.c_int
+    c_long = ctypes.c_long
+    c_wparam = ctypes.c_size_t
+    c_lparam = ctypes.c_ssize_t
+    c_wstr = ctypes.c_wchar_p
+
+    kernel32.GetCurrentThreadId.argtypes = []
+    kernel32.GetCurrentThreadId.restype = c_dword
+
+    if hasattr(user32, "SetProcessDpiAwarenessContext"):
+        user32.SetProcessDpiAwarenessContext.argtypes = [c_ptr]
+        user32.SetProcessDpiAwarenessContext.restype = c_int
+    if hasattr(user32, "SetProcessDPIAware"):
+        user32.SetProcessDPIAware.argtypes = []
+        user32.SetProcessDPIAware.restype = c_int
+
+    user32.EnumDisplayMonitors.argtypes = [c_ptr, c_ptr, c_ptr, c_lparam]
+    user32.EnumDisplayMonitors.restype = c_int
+
+    user32.GetMonitorInfoW.argtypes = [c_ptr, c_ptr]
+    user32.GetMonitorInfoW.restype = c_int
+
+    user32.GetWindowRect.argtypes = [c_hwnd, c_ptr]
+    user32.GetWindowRect.restype = c_int
+
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = c_hwnd
+
+    user32.EnumWindows.argtypes = [c_ptr, c_lparam]
+    user32.EnumWindows.restype = c_int
+
+    user32.IsWindowVisible.argtypes = [c_hwnd]
+    user32.IsWindowVisible.restype = c_int
+
+    user32.IsIconic.argtypes = [c_hwnd]
+    user32.IsIconic.restype = c_int
+
+    user32.GetWindowLongW.argtypes = [c_hwnd, c_int]
+    user32.GetWindowLongW.restype = c_long
+
+    if hasattr(user32, "InternalGetWindowText"):
+        user32.InternalGetWindowText.argtypes = [c_hwnd, c_wstr, c_int]
+        user32.InternalGetWindowText.restype = c_int
+
+    user32.GetClassNameW.argtypes = [c_hwnd, c_wstr, c_int]
+    user32.GetClassNameW.restype = c_int
+
+    user32.MonitorFromWindow.argtypes = [c_hwnd, c_dword]
+    user32.MonitorFromWindow.restype = c_ptr
+
+    user32.GetCursorPos.argtypes = [c_ptr]
+    user32.GetCursorPos.restype = c_int
+
+    user32.IsWindow.argtypes = [c_hwnd]
+    user32.IsWindow.restype = c_int
+
+    user32.IsZoomed.argtypes = [c_hwnd]
+    user32.IsZoomed.restype = c_int
+
+    user32.BringWindowToTop.argtypes = [c_hwnd]
+    user32.BringWindowToTop.restype = c_int
+
+    user32.SetForegroundWindow.argtypes = [c_hwnd]
+    user32.SetForegroundWindow.restype = c_int
+
+    user32.GetWindowThreadProcessId.argtypes = [c_hwnd, c_ptr]
+    user32.GetWindowThreadProcessId.restype = c_dword
+
+    user32.AttachThreadInput.argtypes = [c_dword, c_dword, c_int]
+    user32.AttachThreadInput.restype = c_int
+
+    user32.ShowWindow.argtypes = [c_hwnd, c_int]
+    user32.ShowWindow.restype = c_int
+
+    user32.SetWindowPos.argtypes = [c_hwnd, c_hwnd, c_int, c_int, c_int, c_int, c_uint]
+    user32.SetWindowPos.restype = c_int
+
+    user32.PostMessageW.argtypes = [c_hwnd, c_uint, c_wparam, c_lparam]
+    user32.PostMessageW.restype = c_int
+
+    user32.SetCursorPos.argtypes = [c_int, c_int]
+    user32.SetCursorPos.restype = c_int
+
+    user32.SendInput.argtypes = [c_uint, c_ptr, c_int]
+    user32.SendInput.restype = c_uint
+
+    if dwmapi is not None:
+        dwmapi.DwmGetWindowAttribute.argtypes = [c_hwnd, c_dword, c_ptr, c_dword]
+        dwmapi.DwmGetWindowAttribute.restype = c_long
+
+
 class _CtypesWin32Api:
     """Real Win32 / DWM / SendInput wrapper (only active on Windows)."""
 
     def __init__(self) -> None:
         if sys.platform != "win32":
             raise RuntimeError("_CtypesWin32Api can only be instantiated on Windows.")
-        self._user32 = ctypes.windll.user32
-        self._kernel32 = ctypes.windll.kernel32
-        self._dwmapi = getattr(ctypes.windll, "dwmapi", None)
+        self._user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        try:
+            self._dwmapi: Any = ctypes.WinDLL("dwmapi", use_last_error=True)
+        except OSError:
+            self._dwmapi = None
+        _configure_win32_api_dlls(self._user32, self._kernel32, self._dwmapi)
         self._enable_dpi_awareness()
 
     def _enable_dpi_awareness(self) -> None:
@@ -125,26 +226,31 @@ class _CtypesWin32Api:
         )
 
         def _cb(hmon, _hdc, _lprc, _lparam) -> int:
-            info = MONITORINFOEXW()
-            info.cbSize = ctypes.sizeof(MONITORINFOEXW)
-            if self._user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
-                rc = info.rcMonitor
-                wk = info.rcWork
-                monitors.append(
-                    RawWin32Monitor(
-                        id=int(hmon),
-                        name=str(info.szDevice or f"Monitor-{len(monitors)}"),
-                        x=int(rc.left),
-                        y=int(rc.top),
-                        width=max(1, int(rc.right - rc.left)),
-                        height=max(1, int(rc.bottom - rc.top)),
-                        work_x=int(wk.left),
-                        work_y=int(wk.top),
-                        work_width=max(1, int(wk.right - wk.left)),
-                        work_height=max(1, int(wk.bottom - wk.top)),
-                        focused=bool(info.dwFlags & 1),
+            try:
+                if not hmon:
+                    return 1
+                info = MONITORINFOEXW()
+                info.cbSize = ctypes.sizeof(MONITORINFOEXW)
+                if self._user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                    rc = info.rcMonitor
+                    wk = info.rcWork
+                    monitors.append(
+                        RawWin32Monitor(
+                            id=int(hmon),
+                            name=str(info.szDevice or f"Monitor-{len(monitors)}"),
+                            x=int(rc.left),
+                            y=int(rc.top),
+                            width=max(1, int(rc.right - rc.left)),
+                            height=max(1, int(rc.bottom - rc.top)),
+                            work_x=int(wk.left),
+                            work_y=int(wk.top),
+                            work_width=max(1, int(wk.right - wk.left)),
+                            work_height=max(1, int(wk.bottom - wk.top)),
+                            focused=bool(info.dwFlags & 1),
+                        )
                     )
-                )
+            except Exception:
+                pass
             return 1
 
         self._user32.EnumDisplayMonitors(None, None, MonitorEnumProc(_cb), 0)
@@ -186,44 +292,51 @@ class _CtypesWin32Api:
         EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
         def _cb(hwnd, _lparam) -> int:
-            ihwnd = int(hwnd)
-            visible = bool(self._user32.IsWindowVisible(hwnd))
-            if not visible:
-                return 1
-            iconic = bool(self._user32.IsIconic(hwnd))
-            cloaked = self._is_cloaked(hwnd)
-            ex_style = int(self._user32.GetWindowLongW(hwnd, -20))
+            try:
+                if not hwnd:
+                    return 1
+                ihwnd = int(hwnd)
+                visible = bool(self._user32.IsWindowVisible(hwnd))
+                if not visible:
+                    return 1
+                iconic = bool(self._user32.IsIconic(hwnd))
+                cloaked = self._is_cloaked(hwnd)
+                ex_style = int(self._user32.GetWindowLongW(hwnd, -20))
 
-            t_len = int(self._user32.GetWindowTextLengthW(hwnd))
-            title = ""
-            if t_len > 0:
-                buf = ctypes.create_unicode_buffer(t_len + 1)
-                self._user32.GetWindowTextW(hwnd, buf, t_len + 1)
-                title = buf.value
+                # InternalGetWindowText reads kernel window title without sending synchronous WM_GETTEXT
+                # (prevents same-process deadlock against tkinter's UI thread).
+                title = ""
+                if hasattr(self._user32, "InternalGetWindowText"):
+                    title_buf = ctypes.create_unicode_buffer(512)
+                    t_len = int(self._user32.InternalGetWindowText(hwnd, title_buf, 512) or 0)
+                    if t_len > 0:
+                        title = title_buf.value[:t_len]
 
-            cls_buf = ctypes.create_unicode_buffer(256)
-            self._user32.GetClassNameW(hwnd, cls_buf, 256)
-            class_name = cls_buf.value
+                cls_buf = ctypes.create_unicode_buffer(256)
+                self._user32.GetClassNameW(hwnd, cls_buf, 256)
+                class_name = cls_buf.value
 
-            x, y, w, h = self._window_rect(hwnd)
-            hmon = int(self._user32.MonitorFromWindow(hwnd, 2) or 0)
-            windows.append(
-                RawWin32Window(
-                    hwnd=ihwnd,
-                    title=title,
-                    class_name=class_name,
-                    x=x,
-                    y=y,
-                    width=w,
-                    height=h,
-                    visible=visible,
-                    iconic=iconic,
-                    cloaked=cloaked,
-                    ex_style=ex_style,
-                    focused=(ihwnd == fg_hwnd),
-                    monitor_id=hmon,
+                x, y, w, h = self._window_rect(hwnd)
+                hmon = int(self._user32.MonitorFromWindow(hwnd, 2) or 0)
+                windows.append(
+                    RawWin32Window(
+                        hwnd=ihwnd,
+                        title=title,
+                        class_name=class_name,
+                        x=x,
+                        y=y,
+                        width=w,
+                        height=h,
+                        visible=visible,
+                        iconic=iconic,
+                        cloaked=cloaked,
+                        ex_style=ex_style,
+                        focused=(ihwnd == fg_hwnd),
+                        monitor_id=hmon,
+                    )
                 )
-            )
+            except Exception:
+                pass
             return 1
 
         self._user32.EnumWindows(EnumWindowsProc(_cb), 0)
@@ -271,7 +384,13 @@ class _CtypesWin32Api:
     def set_window_pos(
         self, hwnd: int, insert_after: int, x: int, y: int, w: int, h: int, flags: int
     ) -> bool:
-        return bool(self._user32.SetWindowPos(hwnd, ctypes.c_void_p(insert_after), int(x), int(y), int(w), int(h), flags))
+        from ctypes import wintypes
+
+        return bool(
+            self._user32.SetWindowPos(
+                hwnd, wintypes.HWND(insert_after), int(x), int(y), int(w), int(h), flags
+            )
+        )
 
     def post_close(self, hwnd: int) -> bool:
         return bool(self._user32.PostMessageW(hwnd, _WM_CLOSE, 0, 0))
@@ -287,7 +406,7 @@ class _CtypesWin32Api:
                 ("mouseData", ctypes.c_uint32),
                 ("dwFlags", ctypes.c_uint32),
                 ("time", ctypes.c_uint32),
-                ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+                ("dwExtraInfo", ctypes.c_size_t),
             ]
 
         class _INPUT_UNION(ctypes.Union):
@@ -297,7 +416,7 @@ class _CtypesWin32Api:
             _anonymous_ = ("u",)
             _fields_ = [("type", ctypes.c_uint32), ("u", _INPUT_UNION)]
 
-        inp = INPUT(type=0, mi=MOUSEINPUT(0, 0, ctypes.c_uint32(mouse_data), flags, 0, None))
+        inp = INPUT(type=0, mi=MOUSEINPUT(0, 0, ctypes.c_uint32(mouse_data), flags, 0, 0))
         return self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)) == 1
 
     def send_mouse_click(self, button: str, double: bool) -> bool:
@@ -323,7 +442,7 @@ class _CtypesWin32Api:
                 ("wScan", ctypes.c_uint16),
                 ("dwFlags", ctypes.c_uint32),
                 ("time", ctypes.c_uint32),
-                ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+                ("dwExtraInfo", ctypes.c_size_t),
             ]
 
         class _INPUT_UNION(ctypes.Union):
@@ -349,8 +468,8 @@ class _CtypesWin32Api:
         ]
         arr = (INPUT * len(seq))()
         for i, (vk, fl) in enumerate(seq):
-            arr[i] = INPUT(type=1, ki=KEYBDINPUT(vk, 0, fl, 0, None))
-        return self._user32.SendInput(len(seq), arr, ctypes.sizeof(INPUT)) == len(seq)
+            arr[i] = INPUT(type=1, ki=KEYBDINPUT(vk, 0, fl, 0, 0))
+        return self._user32.SendInput(len(seq), ctypes.byref(arr), ctypes.sizeof(INPUT)) == len(seq)
 
     def find_window_by_title_prefix(self, prefix: str) -> int | None:
         for w in self.enum_windows():
