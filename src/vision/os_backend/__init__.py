@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 
 from vision.os_backend.base import MonitorInfo, OSBackend, WindowInfo
-from vision.os_backend.hyprland import HyprlandBackend
+from vision.os_backend.hyprland import HyprlandBackend, find_ydotool_socket
 from vision.os_backend.mock import MockOSBackend
 from vision.os_backend.windows import WindowsBackend
 
@@ -31,4 +31,5 @@ __all__ = [
     "WindowInfo",
     "WindowsBackend",
     "create_os_backend",
+    "find_ydotool_socket",
 ]

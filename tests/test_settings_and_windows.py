@@ -137,7 +137,8 @@ def test_app_settings_validation_presets_and_roundtrip(tmp_path: Path) -> None:
     assert cfg.show_preview is False
     assert cfg.hud_always_on_top is True
     assert cfg.pinch_ratio_enter == pytest.approx(PINCH_SENSITIVITY_PRESETS["strict"]["pinch_ratio_enter"])
-    assert cfg.pinch_enter_hold_ms == pytest.approx(80.0)
+    assert cfg.pinch_enter_hold_ms == pytest.approx(PINCH_SENSITIVITY_PRESETS["strict"]["pinch_enter_hold_ms"])
+    assert cfg.pinch_max_gap_cm == pytest.approx(PINCH_SENSITIVITY_PRESETS["strict"]["pinch_max_gap_cm"])
 
     out = tmp_path / "vision_settings.json"
     s.save(out)

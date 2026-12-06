@@ -16,6 +16,21 @@ from vision.os_backend.base import MonitorInfo, OSBackend, WindowInfo
 MINIMIZED_SPECIAL_WS = "special:vision_minimized"
 
 
+def find_ydotool_socket() -> Path | None:
+    """Locate active ydotool UNIX socket across env override, XDG runtime dir, and /tmp."""
+    candidates: list[Path] = []
+    env_sock = os.environ.get("YDOTOOL_SOCKET")
+    if env_sock:
+        candidates.append(Path(env_sock))
+    if hasattr(os, "getuid"):
+        candidates.append(Path(f"/run/user/{os.getuid()}/.ydotool_socket"))
+    candidates.append(Path("/tmp/.ydotool_socket"))
+    for p in candidates:
+        if p.exists():
+            return p
+    return None
+
+
 def parse_hyprland_monitors(raw: list[dict[str, Any]]) -> list[MonitorInfo]:
     monitors: list[MonitorInfo] = []
     for item in raw:
@@ -164,9 +179,12 @@ class HyprlandBackend(OSBackend):
             return True
         if not self._ydotool:
             return False
+        sock = find_ydotool_socket()
+        env = {**os.environ, "YDOTOOL_SOCKET": str(sock)} if sock is not None else None
         try:
             res = subprocess.run(
                 [self._ydotool, *args],
+                env=env,
                 capture_output=True,
                 text=True,
                 timeout=1.0,

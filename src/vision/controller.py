@@ -224,10 +224,18 @@ class VisionController:
             elif ev == GestureEventType.PINCH_DRAG_END:
                 self._scroll_accum = 0.0
             if delta != 0:
-                if target_win is not None and not target_win.focused:
-                    self.backend.focus_window(target_win)
-                self.backend.scroll(delta)
-                self._record(f"Scroll ({delta:+d})", timestamp)
+                if target_win is not None:
+                    if not target_win.focused:
+                        self.backend.focus_window(target_win)
+                    cur_pos = self.backend.get_cursor_position()
+                    if cur_pos is None or not target_win.contains(cur_pos[0], cur_pos[1]):
+                        cx, cy = target_win.center
+                        self.backend.move_cursor(int(cx), int(cy))
+                ok = self.backend.scroll(delta)
+                if ok:
+                    self._record(f"Scroll ({delta:+d})", timestamp)
+                else:
+                    self._record("Scroll failed (start ydotoold)", timestamp)
             return
 
         if ev not in _DISCRETE_EVENTS:

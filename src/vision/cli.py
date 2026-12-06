@@ -31,7 +31,7 @@ from vision.bindings import (
 from vision.config import VisionConfig
 from vision.controller import MouseYieldGuard, VisionController
 from vision.filters import ScreenGazeFilter
-from vision.os_backend import HyprlandBackend, WindowsBackend, create_os_backend
+from vision.os_backend import HyprlandBackend, WindowsBackend, create_os_backend, find_ydotool_socket
 from vision.perception import (
     GazeCalibrator,
     GazeEstimator,
@@ -147,11 +147,15 @@ def doctor(
             table.add_row("Hyprland IPC", "UNAVAILABLE", "Will fall back to MockOSBackend")
 
         # ydotool daemon (needed for Wayland clicks & scrolling; Hyprland window ops don't need it)
-        ydo_sock = Path(os.environ.get("YDOTOOL_SOCKET", "/tmp/.ydotool_socket"))
-        if shutil.which("ydotool") and ydo_sock.exists():
+        ydo_sock = find_ydotool_socket()
+        if shutil.which("ydotool") and ydo_sock is not None:
             table.add_row("ydotool daemon", "OK", f"Socket active at {ydo_sock}")
         elif shutil.which("ydotool"):
-            table.add_row("ydotool daemon", "INACTIVE", "Start ydotoold for clicks/scroll (window ops still work)")
+            table.add_row(
+                "ydotool daemon",
+                "INACTIVE",
+                "Run 'systemctl --user enable --now ydotool' for scroll/clicks",
+            )
         else:
             table.add_row("ydotool daemon", "MISSING", "Install ydotool for clicks/scroll")
 

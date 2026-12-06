@@ -27,6 +27,7 @@ from vision.perception.tracker import (
     HandObservation,
     MediaPipeTracker,
     crop_face_patch,
+    extract_canonical_hand_features_v2,
     extract_hand_feature_vector,
 )
 
@@ -50,6 +51,7 @@ __all__ = [
     "collect_personal_gestures_dataset",
     "crop_face_patch",
     "ensure_mediapipe_models",
+    "extract_canonical_hand_features_v2",
     "extract_hand_feature_vector",
     "generate_calibration_grid",
     "list_cameras",

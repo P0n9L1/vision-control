@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -25,7 +26,7 @@ from vision.bindings import (
 from vision.config import VisionConfig
 from vision.controller import MouseYieldGuard, VisionController
 from vision.filters import ScreenGazeFilter
-from vision.os_backend import HyprlandBackend, create_os_backend
+from vision.os_backend import HyprlandBackend, create_os_backend, find_ydotool_socket
 from vision.perception import (
     GazeCalibrator,
     GazeEstimator,
@@ -918,12 +919,24 @@ class VisionDesktopApp:
         lines = [
             f"Platform: {sys.platform} | OS Backend: {type(backend).__name__}",
             f"Tray Support: {'Active' if self._tray_active else 'Unavailable (install pystray on Linux)'}",
-            f"PersonalGazeNet ONNX: {'READY' if self.cfg.personal_gazenet_onnx_path.exists() else 'NOT FOUND'}",
-            f"GazeNet ONNX: {'READY' if self.cfg.gazenet_onnx_path.exists() else 'NOT FOUND'}",
-            f"GestureNet ONNX: {'READY' if self.cfg.gesturenet_onnx_path.exists() else 'NOT FOUND'}",
-            f"Settings File: {self.cfg.settings_path}",
-            f"Bindings File: {self.cfg.gesture_bindings_path}",
         ]
+        if sys.platform.startswith("linux"):
+            ydo_sock = find_ydotool_socket()
+            if shutil.which("ydotool") and ydo_sock is not None:
+                lines.append(f"ydotool daemon (scroll/click): OK ({ydo_sock})")
+            elif shutil.which("ydotool"):
+                lines.append("ydotool daemon (scroll/click): INACTIVE — run 'systemctl --user enable --now ydotool'")
+            else:
+                lines.append("ydotool daemon (scroll/click): MISSING — install ydotool for scroll/clicks")
+        lines.extend(
+            [
+                f"PersonalGazeNet ONNX: {'READY' if self.cfg.personal_gazenet_onnx_path.exists() else 'NOT FOUND'}",
+                f"GazeNet ONNX: {'READY' if self.cfg.gazenet_onnx_path.exists() else 'NOT FOUND'}",
+                f"GestureNet ONNX: {'READY' if self.cfg.gesturenet_onnx_path.exists() else 'NOT FOUND'}",
+                f"Settings File: {self.cfg.settings_path}",
+                f"Bindings File: {self.cfg.gesture_bindings_path}",
+            ]
+        )
         self.tools_info_var.set("\n".join(lines))
 
     def _on_binding_toggle(self, gid: GestureId) -> None:

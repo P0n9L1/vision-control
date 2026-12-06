@@ -68,6 +68,9 @@ class HandObservation:
     palm_center_xy: tuple[float, float]
     fingers_extended: tuple[bool, bool, bool, bool]  # index, middle, ring, pinky
     is_tight_fist: bool = False
+    world_landmarks: np.ndarray | None = None  # (21, 3) float32 metric 3D meters
+    thumb_index_gap_cm: float | None = None
+    finger_straightness: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
 
 
 def compute_corner_iris_offset(
@@ -204,57 +207,90 @@ def crop_face_patch(
     return patch.astype(np.uint8)
 
 
-def extract_hand_observation(landmarks_xyz: np.ndarray, handedness: str = "Right") -> HandObservation:
-    """Compute scale-invariant geometric primitives from 21 hand landmarks."""
+def extract_hand_observation(
+    landmarks_xyz: np.ndarray,
+    handedness: str = "Right",
+    world_landmarks: np.ndarray | None = None,
+) -> HandObservation:
+    """Compute angle-invariant 3D + scale-invariant geometric primitives from 21 hand landmarks."""
     lm = np.asarray(landmarks_xyz, dtype=np.float32)
-    wrist = lm[0, :2]
-    middle_mcp = lm[9, :2]
-    palm_size = max(1e-4, float(np.linalg.norm(middle_mcp - wrist)))
+    wrist_2d = lm[0, :2]
+    middle_mcp_2d = lm[9, :2]
+    palm_size = max(1e-4, float(np.linalg.norm(middle_mcp_2d - wrist_2d)))
 
-    thumb_tip = lm[4, :2]
-    index_tip = lm[8, :2]
-    pinch_dist = float(np.linalg.norm(thumb_tip - index_tip))
-    pinch_ratio = pinch_dist / palm_size
+    has_world = world_landmarks is not None
+    pts3d = np.asarray(world_landmarks, dtype=np.float32) if has_world else lm[:, :3]
+    wrist3 = pts3d[0]
+    palm_len = float(np.linalg.norm(pts3d[9] - wrist3))
+    palm_wid = float(np.linalg.norm(pts3d[5] - pts3d[17]))
+    palm_size_3d = max(1e-4, 0.5 * (palm_len + palm_wid)) if palm_wid > 1e-4 else max(1e-4, palm_len)
+
+    thumb_tip_2d = lm[4, :2]
+    index_tip_2d = lm[8, :2]
+    pinch_dist_3d = float(np.linalg.norm(pts3d[4] - pts3d[8]))
+    pinch_ratio = pinch_dist_3d / palm_size_3d
+    thumb_index_gap_cm = (pinch_dist_3d * 100.0) if has_world else None
     pinch_mid = (
-        float((thumb_tip[0] + index_tip[0]) * 0.5),
-        float((thumb_tip[1] + index_tip[1]) * 0.5),
+        float((thumb_tip_2d[0] + index_tip_2d[0]) * 0.5),
+        float((thumb_tip_2d[1] + index_tip_2d[1]) * 0.5),
     )
 
     palm_center = np.mean(lm[[0, 5, 9, 13, 17], :2], axis=0)
 
-    # Finger extension check by comparing tip distance from wrist vs PIP joint distance
-    def _is_extended(tip_idx: int, pip_idx: int) -> bool:
-        d_tip = float(np.linalg.norm(lm[tip_idx, :2] - wrist))
-        d_pip = float(np.linalg.norm(lm[pip_idx, :2] - wrist))
-        return d_tip > d_pip * 1.15
+    def _pip_cos(mcp_idx: int, pip_idx: int, tip_idx: int) -> float:
+        v1 = pts3d[pip_idx] - pts3d[mcp_idx]
+        v2 = pts3d[tip_idx] - pts3d[pip_idx]
+        denom = max(float(np.linalg.norm(v1) * np.linalg.norm(v2)), 1e-6)
+        return float(np.clip(np.dot(v1, v2) / denom, -1.0, 1.0))
 
-    fingers = (
-        _is_extended(8, 6),    # index
-        _is_extended(12, 10),  # middle
-        _is_extended(16, 14),  # ring
-        _is_extended(20, 18),  # pinky
+    cos_vals = (
+        _pip_cos(5, 6, 8),
+        _pip_cos(9, 10, 12),
+        _pip_cos(13, 14, 16),
+        _pip_cos(17, 18, 20),
+    )
+    straightness = (
+        float(np.clip((cos_vals[0] + 1.0) * 0.5, 0.0, 1.0)),
+        float(np.clip((cos_vals[1] + 1.0) * 0.5, 0.0, 1.0)),
+        float(np.clip((cos_vals[2] + 1.0) * 0.5, 0.0, 1.0)),
+        float(np.clip((cos_vals[3] + 1.0) * 0.5, 0.0, 1.0)),
     )
 
-    # Strict clenched-fist check so a relaxed resting hand is never mistaken for a fist
-    def _is_tightly_curled(tip_idx: int, pip_idx: int, mcp_idx: int) -> bool:
-        d_tip_wrist = float(np.linalg.norm(lm[tip_idx, :2] - wrist))
-        d_pip_wrist = float(np.linalg.norm(lm[pip_idx, :2] - wrist))
-        d_tip_mcp = float(np.linalg.norm(lm[tip_idx, :2] - lm[mcp_idx, :2]))
-        return (d_tip_wrist < d_pip_wrist * 1.02) and (d_tip_mcp < palm_size * 0.62)
+    def _is_extended(tip_idx: int, pip_idx: int, cos_pip: float) -> bool:
+        d_tip = float(np.linalg.norm(pts3d[tip_idx] - wrist3))
+        d_pip = float(np.linalg.norm(pts3d[pip_idx] - wrist3))
+        if has_world:
+            return (cos_pip >= 0.58) and (d_tip > d_pip * 1.08)
+        return (d_tip > d_pip * 1.15) and (cos_pip >= 0.40)
+
+    fingers = (
+        _is_extended(8, 6, cos_vals[0]),    # index
+        _is_extended(12, 10, cos_vals[1]),  # middle
+        _is_extended(16, 14, cos_vals[2]),  # ring
+        _is_extended(20, 18, cos_vals[3]),  # pinky
+    )
+
+    # 3D angle-invariant clenched-fist check so a relaxed resting hand is never mistaken for a fist
+    def _is_tightly_curled(tip_idx: int, pip_idx: int, mcp_idx: int, cos_pip: float) -> bool:
+        d_tip_wrist = float(np.linalg.norm(pts3d[tip_idx] - wrist3))
+        d_pip_wrist = float(np.linalg.norm(pts3d[pip_idx] - wrist3))
+        d_tip_mcp = float(np.linalg.norm(pts3d[tip_idx] - pts3d[mcp_idx]))
+        bent = (cos_pip <= 0.15) or (d_tip_wrist < d_pip_wrist * 1.02)
+        return bent and (d_tip_mcp < palm_size_3d * 0.70)
 
     curled_all = (
         (not any(fingers))
-        and _is_tightly_curled(8, 6, 5)
-        and _is_tightly_curled(12, 10, 9)
-        and _is_tightly_curled(16, 14, 13)
-        and _is_tightly_curled(20, 18, 17)
+        and _is_tightly_curled(8, 6, 5, cos_vals[0])
+        and _is_tightly_curled(12, 10, 9, cos_vals[1])
+        and _is_tightly_curled(16, 14, 13, cos_vals[2])
+        and _is_tightly_curled(20, 18, 17, cos_vals[3])
     )
     thumb_tuck_dist = min(
-        float(np.linalg.norm(thumb_tip - lm[6, :2])),
-        float(np.linalg.norm(thumb_tip - lm[10, :2])),
-        float(np.linalg.norm(thumb_tip - lm[5, :2])),
+        float(np.linalg.norm(pts3d[4] - pts3d[6])),
+        float(np.linalg.norm(pts3d[4] - pts3d[10])),
+        float(np.linalg.norm(pts3d[4] - pts3d[5])),
     )
-    is_tight_fist = bool(curled_all and (thumb_tuck_dist < palm_size * 0.72))
+    is_tight_fist = bool(curled_all and (thumb_tuck_dist < palm_size_3d * 0.78))
 
     return HandObservation(
         landmarks=lm,
@@ -262,11 +298,59 @@ def extract_hand_observation(landmarks_xyz: np.ndarray, handedness: str = "Right
         palm_size=palm_size,
         pinch_ratio=pinch_ratio,
         pinch_midpoint=pinch_mid,
-        wrist_xy=(float(wrist[0]), float(wrist[1])),
+        wrist_xy=(float(wrist_2d[0]), float(wrist_2d[1])),
         palm_center_xy=(float(palm_center[0]), float(palm_center[1])),
         fingers_extended=fingers,
         is_tight_fist=is_tight_fist,
+        world_landmarks=np.asarray(world_landmarks, dtype=np.float32) if has_world else None,
+        thumb_index_gap_cm=thumb_index_gap_cm,
+        finger_straightness=straightness,
     )
+
+
+def extract_canonical_hand_features_v2(hand: HandObservation) -> np.ndarray:
+    """Build 78-d 3D rotation-, scale-, translation-, and handedness-invariant hand features."""
+    pts = np.asarray(
+        hand.world_landmarks if hand.world_landmarks is not None else hand.landmarks,
+        dtype=np.float32,
+    )
+    wrist = pts[0]
+    palm_len_v = pts[9] - wrist
+    palm_len = float(np.linalg.norm(palm_len_v))
+    palm_wid_v = pts[5] - pts[17]
+    palm_wid = float(np.linalg.norm(palm_wid_v))
+    scale = max(1e-4, 0.5 * (palm_len + palm_wid)) if palm_wid > 1e-4 else max(1e-4, palm_len)
+
+    e_y = palm_len_v / max(palm_len, 1e-6)
+    x_raw = -palm_wid_v if hand.handedness.lower().startswith("left") else palm_wid_v
+    x_ortho = x_raw - float(np.dot(x_raw, e_y)) * e_y
+    x_norm = float(np.linalg.norm(x_ortho))
+    if x_norm < 1e-5:
+        fallback = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        if abs(float(np.dot(fallback, e_y))) > 0.9:
+            fallback = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        x_ortho = fallback - float(np.dot(fallback, e_y)) * e_y
+        x_norm = max(1e-6, float(np.linalg.norm(x_ortho)))
+    e_x = x_ortho / x_norm
+    e_z = np.cross(e_x, e_y)
+    basis = np.stack([e_x, e_y, e_z], axis=1)  # (3, 3)
+
+    rel_canon = ((pts - wrist[None, :]) / scale) @ basis  # (21, 3) -> 63 floats
+
+    tips = (8, 12, 16, 20)
+    mcps = (5, 9, 13, 17)
+    tip_wrist = [float(np.linalg.norm(pts[t] - wrist)) / scale for t in tips]
+    tip_mcp = [float(np.linalg.norm(pts[t] - pts[m])) / scale for t, m in zip(tips, mcps)]
+    thumb_feats = [
+        float(np.linalg.norm(pts[4] - pts[8])) / scale,
+        float(np.linalg.norm(pts[4] - pts[6])) / scale,
+        float(np.linalg.norm(pts[4] - pts[10])) / scale,
+    ]
+    geom = np.array(
+        [*hand.finger_straightness, *tip_wrist, *tip_mcp, *thumb_feats],
+        dtype=np.float32,
+    )
+    return np.concatenate([rel_canon.reshape(-1), geom]).astype(np.float32)
 
 
 def extract_hand_feature_vector(hand: HandObservation) -> np.ndarray:
@@ -450,7 +534,12 @@ class MediaPipeTracker:
             return None
         lms = result.hand_landmarks[0]
         arr = np.array([[p.x, p.y, p.z] for p in lms], dtype=np.float32)
+        world_arr: np.ndarray | None = None
+        if getattr(result, "hand_world_landmarks", None):
+            w_lms = result.hand_world_landmarks[0]
+            if len(w_lms) == 21:
+                world_arr = np.array([[p.x, p.y, p.z] for p in w_lms], dtype=np.float32)
         handed = "Right"
         if result.handedness and result.handedness[0]:
             handed = str(result.handedness[0][0].category_name)
-        return extract_hand_observation(arr, handedness=handed)
+        return extract_hand_observation(arr, handedness=handed, world_landmarks=world_arr)

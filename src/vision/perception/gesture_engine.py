@@ -107,6 +107,7 @@ class GestureEngine:
         self._peace_scrolling = False
         self._scroll_accum = 0.0
         self._last_action_t: float = -10.0
+        self._last_open_palm_t: float = -10.0
 
     @property
     def has_neural_model(self) -> bool:
@@ -132,6 +133,7 @@ class GestureEngine:
         self._peace_start_t = None
         self._peace_scrolling = False
         self._scroll_accum = 0.0
+        self._last_open_palm_t = -10.0
 
     def _in_cooldown(self, ts: float) -> bool:
         return (ts - self._last_action_t) * 1000.0 < self.cfg.gesture_cooldown_ms
@@ -178,6 +180,7 @@ class GestureEngine:
             self._fist_start_t = None
             self._peace_start_t = None
             self._peace_scrolling = False
+            self._last_open_palm_t = -10.0
             if self._pinch_dragging:
                 if self._hand_lost_since_t is None:
                     self._hand_lost_since_t = timestamp
@@ -214,31 +217,63 @@ class GestureEngine:
         probs = self._predict_probs(hand)
 
         idx, mid, ring, pinky = hand.fingers_extended
+        geom_peace = idx and mid and (not ring) and (not pinky) and hand.pinch_ratio > 0.42
+        geom_fist = hand.is_tight_fist
+        geom_open_palm = (
+            (sum(hand.fingers_extended) >= 3)
+            and (not geom_fist)
+            and (not geom_peace)
+            and (hand.pinch_ratio > 0.42)
+        )
+        gap_ok = (hand.thumb_index_gap_cm is None) or (hand.thumb_index_gap_cm <= self.cfg.pinch_max_gap_cm)
+        strong_3d_pinch = (
+            (hand.thumb_index_gap_cm is not None)
+            and (hand.thumb_index_gap_cm <= self.cfg.pinch_max_gap_cm * 0.90)
+            and (hand.pinch_ratio <= self.cfg.pinch_ratio_enter)
+            and (not geom_fist)
+            and (not geom_peace)
+        )
+
         p_pinch_val: float | None = None
         if probs is not None:
             p_idle, p_pinch, p_fist, p_palm, p_peace = [float(x) for x in probs]
             p_pinch_val = p_pinch
-            is_peace = p_peace >= 0.80
-            is_fist = p_fist >= 0.88 and p_idle < 0.20
-            is_open_palm = p_palm >= 0.70
-            pinch_allowed = (
+            is_peace = geom_peace or (p_peace >= 0.75 and not geom_fist)
+            is_fist = geom_fist or (p_fist >= 0.88 and p_idle < 0.20)
+            is_open_palm = geom_open_palm or (p_palm >= 0.55 and not is_fist and not is_peace)
+            if is_open_palm:
+                self._last_open_palm_t = timestamp
+            recent_open_palm = is_open_palm or ((timestamp - self._last_open_palm_t) <= 0.15)
+
+            neural_pinch_ok = (
                 p_pinch >= self.cfg.pinch_neural_enter_prob
                 and p_idle < 0.45
                 and p_fist < 0.30
                 and p_palm < 0.45
                 and p_peace < 0.45
             )
-            if p_idle >= 0.55 and not self._pinching:
+            pinch_allowed = gap_ok and (not is_fist) and (not is_peace) and (strong_3d_pinch or neural_pinch_ok)
+            if (
+                p_idle >= 0.55
+                and not self._pinching
+                and not is_peace
+                and not is_fist
+                and not strong_3d_pinch
+                and not recent_open_palm
+            ):
                 self._pinch_candidate_t = None
                 self._fist_start_t = None
                 self._peace_start_t = None
                 self._peace_scrolling = False
                 return GestureUpdate(label=f"idle({p_idle:.2f})")
         else:
-            is_peace = idx and mid and (not ring) and (not pinky) and hand.pinch_ratio > 0.55
-            is_fist = hand.is_tight_fist
-            is_open_palm = idx and mid and ring and pinky
-            pinch_allowed = (not is_fist) and (not is_peace)
+            is_peace = geom_peace and hand.pinch_ratio > 0.50
+            is_fist = geom_fist
+            is_open_palm = geom_open_palm
+            if is_open_palm:
+                self._last_open_palm_t = timestamp
+            recent_open_palm = is_open_palm or ((timestamp - self._last_open_palm_t) <= 0.15)
+            pinch_allowed = gap_ok and (not is_fist) and (not is_peace)
 
         # 1. Peace sign: move up/down -> scroll; hold steady -> toggle pause
         if is_peace and not self._pinching and (peace_scroll_enabled or peace_hold_enabled):
@@ -439,7 +474,7 @@ class GestureEngine:
             self._fist_start_t = None
 
         # 4. Crisp open-palm swipes (down / left / right -> customizable actions)
-        if is_open_palm and not self._in_cooldown(timestamp) and len(self._history) >= 5:
+        if recent_open_palm and not self._in_cooldown(timestamp) and len(self._history) >= 4:
             swipe_event = self._detect_palm_swipe(timestamp)
             if swipe_event != GestureEventType.NONE:
                 swipe_gid = {
@@ -449,31 +484,41 @@ class GestureEngine:
                 }.get(swipe_event)
                 if swipe_gid is not None and self._is_enabled(swipe_gid):
                     self._last_action_t = timestamp
+                    self._last_open_palm_t = -10.0
                     self._history.clear()
                     return GestureUpdate(event=swipe_event, gesture_id=swipe_gid, label=swipe_event.value)
 
         return GestureUpdate(label="open_palm" if is_open_palm else "idle")
 
     def _detect_palm_swipe(self, now: float) -> GestureEventType:
-        target_t = now - 0.18
-        ref_t, ref_hand = self._history[0]
-        for t, h in self._history:
-            if t >= target_t:
-                ref_t, ref_hand = t, h
-                break
-
-        dt = now - ref_t
-        if dt < 0.06:
-            return GestureEventType.NONE
-
         cur_hand = self._history[-1][1]
-        dx = cur_hand.palm_center_xy[0] - ref_hand.palm_center_xy[0]
-        dy = cur_hand.palm_center_xy[1] - ref_hand.palm_center_xy[1]
-        vx = dx / dt
-        vy = dy / dt
+        best_event = GestureEventType.NONE
+        best_score = 0.0
 
-        if vy >= self.cfg.swipe_down_velocity and abs(vy) > abs(vx) * 1.4:
-            return GestureEventType.SWIPE_DOWN
-        if abs(vx) >= self.cfg.swipe_side_velocity and abs(vx) > abs(vy) * 1.4:
-            return GestureEventType.SWIPE_RIGHT if vx > 0 else GestureEventType.SWIPE_LEFT
-        return GestureEventType.NONE
+        for ref_t, ref_hand in self._history:
+            dt = now - ref_t
+            if dt < 0.05 or dt > 0.26:
+                continue
+            dx = cur_hand.palm_center_xy[0] - ref_hand.palm_center_xy[0]
+            dy = cur_hand.palm_center_xy[1] - ref_hand.palm_center_xy[1]
+            vx = dx / dt
+            vy = dy / dt
+
+            if (
+                dy >= self.cfg.swipe_min_displacement
+                and vy >= self.cfg.swipe_down_velocity
+                and abs(vy) > abs(vx) * 1.25
+                and vy > best_score
+            ):
+                best_score = vy
+                best_event = GestureEventType.SWIPE_DOWN
+            elif (
+                abs(dx) >= self.cfg.swipe_min_displacement
+                and abs(vx) >= self.cfg.swipe_side_velocity
+                and abs(vx) > abs(vy) * 1.25
+                and abs(vx) > best_score
+            ):
+                best_score = abs(vx)
+                best_event = GestureEventType.SWIPE_RIGHT if vx > 0 else GestureEventType.SWIPE_LEFT
+
+        return best_event

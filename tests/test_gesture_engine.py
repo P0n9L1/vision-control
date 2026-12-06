@@ -7,6 +7,7 @@ from vision.config import VisionConfig
 from vision.perception.gesture_engine import GestureEngine, GestureEventType
 from vision.perception.tracker import (
     HandObservation,
+    extract_canonical_hand_features_v2,
     extract_hand_feature_vector,
     extract_hand_observation,
 )
@@ -276,3 +277,111 @@ def test_disabled_gestures_suppress_events_and_speed_up_single_pinch():
     u_dis2 = eng.update(_make_hand(pinch_ratio=0.20), 2.08)
     assert not u_dis1.is_pinching and not u_dis2.is_pinching
     assert u_dis2.event == GestureEventType.NONE
+
+
+def _build_metric_world_hand(thumb_xyz, index_xyz) -> np.ndarray:
+    w = np.zeros((21, 3), dtype=np.float32)
+    w[0] = [0.00, 0.00, 0.00]
+    w[1] = [-0.025, 0.020, 0.00]
+    w[2] = [-0.045, 0.045, 0.00]
+    w[3] = [-0.055, 0.070, 0.00]
+    w[4] = list(thumb_xyz)
+    w[5] = [-0.030, 0.085, 0.00]
+    w[6] = [-0.032, 0.115, 0.00]
+    w[7] = [-0.034, 0.135, 0.00]
+    w[8] = list(index_xyz)
+    w[9] = [0.000, 0.090, 0.00]
+    w[10] = [0.000, 0.130, 0.00]
+    w[11] = [0.000, 0.155, 0.00]
+    w[12] = [0.000, 0.175, 0.00]
+    w[13] = [0.022, 0.085, 0.00]
+    w[14] = [0.024, 0.120, 0.00]
+    w[15] = [0.025, 0.145, 0.00]
+    w[16] = [0.026, 0.165, 0.00]
+    w[17] = [0.042, 0.078, 0.00]
+    w[18] = [0.045, 0.105, 0.00]
+    w[19] = [0.047, 0.125, 0.00]
+    w[20] = [0.049, 0.142, 0.00]
+    return w
+
+
+def _project_2d_from_world(world_xyz: np.ndarray) -> np.ndarray:
+    lm = np.zeros((21, 3), dtype=np.float32)
+    lm[:, 0] = 0.50 + world_xyz[:, 0] * 1.5
+    lm[:, 1] = 0.65 - world_xyz[:, 1] * 1.5
+    lm[:, 2] = world_xyz[:, 2]
+    return lm
+
+
+def test_3d_world_landmarks_rejects_depth_separated_pinch_and_detects_angled_touch():
+    cfg = VisionConfig(pinch_enter_hold_ms=40.0, pinch_max_gap_cm=3.0, pinch_ratio_enter=0.29)
+    eng = GestureEngine(cfg)
+    # Even if neural network confuses pose with idle, clear 3D geometry decides cleanly
+    eng._predict_probs = lambda _h: np.array([0.65, 0.25, 0.02, 0.05, 0.03], dtype=np.float32)  # type: ignore[method-assign]
+
+    # 1. Thumb and index aligned in 2D (x, y) but 4.5 cm apart in Z -> MUST NOT pinch!
+    w_sep = _build_metric_world_hand(thumb_xyz=(-0.035, 0.150, 0.045), index_xyz=(-0.035, 0.150, 0.000))
+    obs_sep = extract_hand_observation(_project_2d_from_world(w_sep), world_landmarks=w_sep)
+    assert obs_sep.thumb_index_gap_cm is not None and obs_sep.thumb_index_gap_cm >= 4.0
+    assert obs_sep.pinch_ratio > 0.45
+    assert eng.update(obs_sep, 0.00).is_pinching is False
+    assert eng.update(obs_sep, 0.06).is_pinching is False
+
+    # 2. Hand rotated 70 deg around Y with real 2.0 cm 3D contact -> MUST pinch!
+    theta = np.deg2rad(70.0)
+    rot_y = np.array(
+        [[np.cos(theta), 0.0, np.sin(theta)], [0.0, 1.0, 0.0], [-np.sin(theta), 0.0, np.cos(theta)]],
+        dtype=np.float32,
+    )
+    w_touch = _build_metric_world_hand(thumb_xyz=(-0.035, 0.138, 0.000), index_xyz=(-0.035, 0.158, 0.000))
+    w_rot = w_touch @ rot_y.T
+    obs_rot = extract_hand_observation(_project_2d_from_world(w_rot), world_landmarks=w_rot)
+    assert obs_rot.thumb_index_gap_cm is not None and obs_rot.thumb_index_gap_cm < 2.2
+    assert eng.update(obs_rot, 0.20).label == "pinch_arming"
+    assert eng.update(obs_rot, 0.26).is_pinching is True
+
+
+def test_3d_canonical_hand_features_v2_rotation_invariant():
+    w = _build_metric_world_hand(thumb_xyz=(-0.035, 0.138, 0.000), index_xyz=(-0.035, 0.158, 0.000))
+    obs1 = extract_hand_observation(_project_2d_from_world(w), handedness="Right", world_landmarks=w)
+    f1 = extract_canonical_hand_features_v2(obs1)
+    assert f1.shape == (78,) and f1.dtype == np.float32
+
+    # Arbitrary 3D rotation + translation + scale on world coordinates
+    a, b = 0.75, -0.55
+    r1 = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]], dtype=np.float32)
+    r2 = np.array([[1, 0, 0], [0, np.cos(b), -np.sin(b)], [0, np.sin(b), np.cos(b)]], dtype=np.float32)
+    w_tf = (w @ (r2 @ r1).T) * 1.35 + np.array([0.2, -0.4, 0.1], dtype=np.float32)
+    obs2 = extract_hand_observation(_project_2d_from_world(w), handedness="Right", world_landmarks=w_tf)
+    f2 = extract_canonical_hand_features_v2(obs2)
+    assert np.allclose(f1, f2, atol=1e-4)
+
+
+def test_palm_swipe_triggers_reliably_even_with_neural_idle_blur():
+    cfg = VisionConfig(swipe_down_velocity=0.55, swipe_side_velocity=0.65, swipe_min_displacement=0.10, gesture_cooldown_ms=100.0)
+    eng = GestureEngine(cfg)
+    # Simulate GestureNet predicting high idle due to fast swipe motion blur while 3D fingers stay extended
+    eng._predict_probs = lambda _h: np.array([0.65, 0.05, 0.02, 0.25, 0.03], dtype=np.float32)  # type: ignore[method-assign]
+
+    # Swipe Right (~15% screen width over 150ms)
+    events = [
+        eng.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.35 + i * 0.038, 0.50), fingers=(True, True, True, True)), i * 0.035).event
+        for i in range(5)
+    ]
+    assert GestureEventType.SWIPE_RIGHT in events
+
+    # Cooldown settle then Swipe Left
+    eng.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.65, 0.50), fingers=(True, True, True, True)), 0.50)
+    events_l = [
+        eng.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.65 - i * 0.038, 0.50), fingers=(True, True, True, True)), 0.55 + i * 0.035).event
+        for i in range(5)
+    ]
+    assert GestureEventType.SWIPE_LEFT in events_l
+
+    # Cooldown settle then Swipe Down
+    eng.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.25), fingers=(True, True, True, True)), 1.00)
+    events_d = [
+        eng.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.25 + i * 0.035), fingers=(True, True, True, True)), 1.05 + i * 0.035).event
+        for i in range(5)
+    ]
+    assert GestureEventType.SWIPE_DOWN in events_d

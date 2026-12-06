@@ -164,3 +164,25 @@ def test_controller_custom_bindings_override_defaults():
             2.00 + i * 0.03,
         )
     assert "workspace:+1" in backend.actions_log
+
+
+def test_controller_scroll_routes_cursor_inside_target_window_and_reports_failure():
+    cfg = VisionConfig(dry_run=False, auto_focus_on_gaze=False, peace_scroll_threshold=0.03, scroll_sensitivity=30.0)
+    backend = MockOSBackend()
+    backend.cursor = (100.0, 100.0)  # Inside 0x1, NOT inside 0x2 (x=960..1910, y=40..550)
+    ctrl = VisionController(backend, cfg, gesture_engine=GestureEngine(cfg, onnx_path=None), bindings=GestureBindings())
+
+    peace_f = (True, True, False, False)
+    ctrl.step((1200.0, 200.0), _hand(pinch_ratio=0.80, palm_xy=(0.50, 0.50), fingers=peace_f), backend.get_windows(), 0.00)
+    st = ctrl.step((1200.0, 200.0), _hand(pinch_ratio=0.80, palm_xy=(0.50, 0.65), fingers=peace_f), backend.get_windows(), 0.08)
+
+    win2 = next(w for w in backend.get_windows() if w.address == "0x2")
+    assert win2.contains(*backend.cursor)
+    assert any(a.startswith("move_cursor:") for a in backend.actions_log)
+    assert any(a.startswith("scroll:-") for a in backend.actions_log)
+    assert st.last_action.startswith("Scroll (")
+
+    # When backend.scroll returns False (e.g. ydotoold inactive), controller records clear hint
+    backend.scroll = lambda _d: False  # type: ignore[method-assign]
+    st_fail = ctrl.step((1200.0, 200.0), _hand(pinch_ratio=0.80, palm_xy=(0.50, 0.80), fingers=peace_f), backend.get_windows(), 0.16)
+    assert st_fail.last_action == "Scroll failed (start ydotoold)"

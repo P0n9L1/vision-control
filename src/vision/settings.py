@@ -16,22 +16,25 @@ VALID_PINCH_SENSITIVITIES: tuple[str, ...] = ("strict", "balanced", "sensitive")
 
 PINCH_SENSITIVITY_PRESETS: dict[str, dict[str, float]] = {
     "strict": {
-        "pinch_ratio_enter": 0.23,
-        "pinch_ratio_exit": 0.42,
-        "pinch_enter_hold_ms": 80.0,
+        "pinch_ratio_enter": 0.24,
+        "pinch_ratio_exit": 0.40,
+        "pinch_enter_hold_ms": 75.0,
         "pinch_neural_enter_prob": 0.72,
+        "pinch_max_gap_cm": 2.5,
     },
     "balanced": {
-        "pinch_ratio_enter": 0.27,
+        "pinch_ratio_enter": 0.29,
         "pinch_ratio_exit": 0.44,
         "pinch_enter_hold_ms": 55.0,
         "pinch_neural_enter_prob": 0.60,
+        "pinch_max_gap_cm": 3.0,
     },
     "sensitive": {
-        "pinch_ratio_enter": 0.32,
-        "pinch_ratio_exit": 0.46,
+        "pinch_ratio_enter": 0.34,
+        "pinch_ratio_exit": 0.47,
         "pinch_enter_hold_ms": 30.0,
         "pinch_neural_enter_prob": 0.45,
+        "pinch_max_gap_cm": 3.6,
     },
 }
 
@@ -106,6 +109,7 @@ class AppSettings:
         cfg.pinch_ratio_exit = float(preset["pinch_ratio_exit"])
         cfg.pinch_enter_hold_ms = float(preset["pinch_enter_hold_ms"])
         cfg.pinch_neural_enter_prob = float(preset["pinch_neural_enter_prob"])
+        cfg.pinch_max_gap_cm = float(preset["pinch_max_gap_cm"])
         cfg.drag_gain_x = float(self.drag_gain_x)
         cfg.drag_gain_y = float(self.drag_gain_y)
         cfg.scroll_sensitivity = float(self.scroll_sensitivity)
