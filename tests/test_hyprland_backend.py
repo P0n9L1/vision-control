@@ -211,3 +211,31 @@ def test_hyprland_backend_set_window_topmost_by_title_pins_and_unpins():
 
     # 4. Missing window returns False cleanly
     assert hb.set_window_topmost_by_title("NonExistentHUD", True) is False
+
+
+def test_hyprland_backend_snap_half_toggles_tiled_and_floating_windows():
+    from vision.os_backend.base import MonitorInfo, WindowInfo
+    from vision.os_backend.hyprland import HyprlandBackend
+
+    sent: list[str] = []
+    hb = HyprlandBackend(dry_run=False)
+    hb._ipc_command = lambda cmd, timeout=0.35: (sent.append(cmd) or "ok")  # type: ignore[method-assign]
+
+    mon = MonitorInfo(1, "DP-1", x=0, y=0, width=1920, height=1080)
+    win_tiled = WindowInfo("0xtile", "Term", "foot", 10, 40, 940, 1030, workspace_id=1, floating=False)
+    win_float = WindowInfo("0xflt", "Zen", "zen", 1300, 50, 900, 700, workspace_id=1, floating=True)
+
+    # Tiled window: snap left -> toggle left off restores tiled state via unset float
+    assert hb.snap_window_half(win_tiled, "left", monitor=mon) is True
+    sent.clear()
+    assert hb.snap_window_half(win_tiled, "left", monitor=mon) is True
+    assert any('hl.dsp.window.float({ action = "unset", window = "address:0xtile" })' in c for c in sent)
+
+    # Floating window: snap left -> switch right -> toggle right off restores original (1300, 50, 900, 700)
+    sent.clear()
+    assert hb.snap_window_half(win_float, "left", monitor=mon) is True
+    assert hb.snap_window_half(win_float, "right", monitor=mon) is True
+    sent.clear()
+    assert hb.snap_window_half(win_float, "right", monitor=mon) is True
+    assert any('hl.dsp.window.resize({ x = 900, y = 700, exact = true, window = "address:0xflt" })' in c for c in sent)
+    assert any('hl.dsp.window.move({ x = 1300, y = 50, exact = true, window = "address:0xflt" })' in c for c in sent)

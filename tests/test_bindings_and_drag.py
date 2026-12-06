@@ -130,6 +130,25 @@ def test_controller_peace_scroll_and_snap_halves():
         )
     assert "snap:0x2:right" in backend.actions_log
 
+    # Look at snapped right-half 0x2 (1400, 200) after swipe history window expires -> swipe right again toggles snap OFF
+    ctrl.step((1400.0, 200.0), _hand(pinch_ratio=0.85, palm_xy=(0.30, 0.50)), backend.get_windows(), 2.15)
+    for i in range(6):
+        ctrl.step(
+            (1400.0, 200.0),
+            _hand(pinch_ratio=0.85, palm_xy=(0.30 + i * 0.05, 0.50), fingers=(True, True, True, True)),
+            backend.get_windows(),
+            2.25 + i * 0.03,
+        )
+    assert "unsnap:0x2:right" in backend.actions_log
+    restored = next(w for w in backend.get_windows() if w.address == "0x2")
+    assert (restored.x, restored.y, restored.width, restored.height, restored.floating) == (
+        960,
+        40,
+        950,
+        510,
+        False,
+    )
+
 
 def test_controller_custom_bindings_override_defaults():
     cfg = VisionConfig(dry_run=False, auto_focus_on_gaze=False, double_pinch_window_ms=300.0, close_hold_ms=200.0, swipe_side_velocity=0.8)

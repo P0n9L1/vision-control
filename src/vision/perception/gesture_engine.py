@@ -89,6 +89,7 @@ class GestureEngine:
         # Pinch / drag / double-pinch state
         self._pinching = False
         self._pinch_candidate_t: float | None = None
+        self._last_pinch_ratio: float | None = None
         self._pinch_start_t = 0.0
         self._pinch_start_xy = (0.0, 0.0)
         self._pinch_last_xy = (0.0, 0.0)
@@ -106,6 +107,8 @@ class GestureEngine:
         self._peace_last_y = 0.0
         self._peace_scrolling = False
         self._scroll_accum = 0.0
+        self._scroll_vel = 0.0
+        self._last_scroll_t: float | None = None
         self._last_action_t: float = -10.0
         self._last_open_palm_t: float = -10.0
 
@@ -118,11 +121,44 @@ class GestureEngine:
             return True
         return self.bindings.is_enabled(gid)
 
+    def _stop_scroll_inertia(self) -> None:
+        self._scroll_vel = 0.0
+        self._scroll_accum = 0.0
+        self._last_scroll_t = None
+
+    def _step_scroll_inertia(self, timestamp: float, peace_scroll_enabled: bool) -> GestureUpdate | None:
+        if (
+            self.cfg.scroll_inertia <= 0.0
+            or not peace_scroll_enabled
+            or self._last_scroll_t is None
+            or abs(self._scroll_vel) < 1.5
+        ):
+            return None
+        dt = max(1e-3, min(0.2, timestamp - self._last_scroll_t))
+        self._last_scroll_t = timestamp
+        self._scroll_vel *= self.cfg.scroll_inertia ** (dt * 30.0)
+        if abs(self._scroll_vel) < 1.5:
+            self._scroll_vel = 0.0
+            self._scroll_accum = 0.0
+            return None
+        self._scroll_accum += self._scroll_vel * dt
+        ticks = max(-5, min(5, int(self._scroll_accum)))
+        if ticks != 0:
+            self._scroll_accum -= ticks
+            return GestureUpdate(
+                event=GestureEventType.PEACE_SCROLL,
+                gesture_id=GestureId.PEACE_SCROLL,
+                scroll_delta=ticks,
+                label="peace_scroll_inertia",
+            )
+        return None
+
     def reset(self) -> None:
         self._history.clear()
         self._ema_probs = None
         self._pinching = False
         self._pinch_candidate_t = None
+        self._last_pinch_ratio = None
         self._pinch_dragging = False
         self._drag_release_start_t = None
         self._hand_lost_since_t = None
@@ -132,7 +168,7 @@ class GestureEngine:
         self._fist_start_t = None
         self._peace_start_t = None
         self._peace_scrolling = False
-        self._scroll_accum = 0.0
+        self._stop_scroll_inertia()
         self._last_open_palm_t = -10.0
 
     def _in_cooldown(self, ts: float) -> bool:
@@ -177,6 +213,7 @@ class GestureEngine:
         if hand is None:
             self._ema_probs = None
             self._pinch_candidate_t = None
+            self._last_pinch_ratio = None
             self._fist_start_t = None
             self._peace_start_t = None
             self._peace_scrolling = False
@@ -205,6 +242,12 @@ class GestureEngine:
             self._pinching = False
             self._drag_release_start_t = None
             self._hand_lost_since_t = None
+            if self.cfg.scroll_inertia > 0.0:
+                coast = self._step_scroll_inertia(timestamp, peace_scroll_enabled)
+                if coast is not None:
+                    return coast
+            else:
+                self._stop_scroll_inertia()
             return GestureUpdate(label="no_hand")
 
         if self._hand_lost_since_t is not None:
@@ -226,20 +269,29 @@ class GestureEngine:
             and (hand.pinch_ratio > 0.42)
         )
         gap_ok = (hand.thumb_index_gap_cm is None) or (hand.thumb_index_gap_cm <= self.cfg.pinch_max_gap_cm)
+        gap_released = (
+            (hand.thumb_index_gap_cm is not None)
+            and (hand.thumb_index_gap_cm >= self.cfg.pinch_max_gap_cm * 1.25)
+        )
         strong_3d_pinch = (
             (hand.thumb_index_gap_cm is not None)
-            and (hand.thumb_index_gap_cm <= self.cfg.pinch_max_gap_cm * 0.90)
+            and (hand.thumb_index_gap_cm <= self.cfg.pinch_max_gap_cm)
             and (hand.pinch_ratio <= self.cfg.pinch_ratio_enter)
             and (not geom_fist)
             and (not geom_peace)
         )
+        prev_pinch_ratio = self._last_pinch_ratio
+        self._last_pinch_ratio = hand.pinch_ratio
 
-        p_pinch_val: float | None = None
         if probs is not None:
             p_idle, p_pinch, p_fist, p_palm, p_peace = [float(x) for x in probs]
-            p_pinch_val = p_pinch
-            is_peace = geom_peace or (p_peace >= 0.75 and not geom_fist)
-            is_fist = geom_fist or (p_fist >= 0.88 and p_idle < 0.20)
+            is_peace = geom_peace or (p_peace >= 0.75 and idx and mid and not geom_fist and not geom_open_palm)
+            is_fist = geom_fist or (
+                p_fist >= 0.88
+                and p_idle < 0.20
+                and not strong_3d_pinch
+                and not any(hand.fingers_extended)
+            )
             is_open_palm = geom_open_palm or (p_palm >= 0.55 and not is_fist and not is_peace)
             if is_open_palm:
                 self._last_open_palm_t = timestamp
@@ -265,6 +317,12 @@ class GestureEngine:
                 self._fist_start_t = None
                 self._peace_start_t = None
                 self._peace_scrolling = False
+                if self.cfg.scroll_inertia > 0.0:
+                    coast = self._step_scroll_inertia(timestamp, peace_scroll_enabled)
+                    if coast is not None:
+                        return coast
+                else:
+                    self._stop_scroll_inertia()
                 return GestureUpdate(label=f"idle({p_idle:.2f})")
         else:
             is_peace = geom_peace and hand.pinch_ratio > 0.50
@@ -286,15 +344,63 @@ class GestureEngine:
                 self._peace_last_y = cur_y
                 self._peace_scrolling = False
                 self._scroll_accum = 0.0
+                self._last_scroll_t = timestamp
 
-            if peace_scroll_enabled and abs(cur_y - self._peace_start_y) >= self.cfg.peace_scroll_threshold:
+            just_started_scroll = False
+            if (
+                peace_scroll_enabled
+                and not self._peace_scrolling
+                and abs(cur_y - self._peace_start_y) >= self.cfg.peace_scroll_threshold
+            ):
                 self._peace_scrolling = True
+                just_started_scroll = True
 
             if self._peace_scrolling and peace_scroll_enabled:
-                dy_step = cur_y - self._peace_last_y
-                self._peace_last_y = cur_y
-                self._scroll_accum += -dy_step * self.cfg.scroll_sensitivity
-                ticks = int(self._scroll_accum)
+                if just_started_scroll:
+                    raw_dy = cur_y - self._peace_start_y
+                    dy_step = math.copysign(
+                        max(0.0, abs(raw_dy) - self.cfg.peace_scroll_threshold * 0.5),
+                        raw_dy,
+                    )
+                    self._peace_last_y = cur_y
+                else:
+                    dy_step = cur_y - self._peace_last_y
+                    self._peace_last_y = cur_y
+                    if abs(dy_step) < 0.0025:
+                        dy_step = 0.0
+
+                dt = (
+                    max(1e-3, min(0.2, timestamp - self._last_scroll_t))
+                    if self._last_scroll_t is not None
+                    else (1.0 / 30.0)
+                )
+                self._last_scroll_t = timestamp
+
+                if dy_step != 0.0:
+                    delta_f = -dy_step * self.cfg.scroll_sensitivity
+                    if (delta_f > 0.0 and self._scroll_vel < 0.0) or (delta_f < 0.0 and self._scroll_vel > 0.0):
+                        self._scroll_vel = 0.0
+                    if (delta_f > 0.0 and self._scroll_accum < 0.0) or (delta_f < 0.0 and self._scroll_accum > 0.0):
+                        self._scroll_accum = 0.0
+                    self._scroll_accum += delta_f
+                    if self.cfg.scroll_inertia > 0.0:
+                        inst_vel = max(-60.0, min(60.0, delta_f / dt))
+                        self._scroll_vel = 0.65 * inst_vel + 0.35 * self._scroll_vel
+                    else:
+                        self._scroll_vel = 0.0
+                else:
+                    if self.cfg.scroll_inertia <= 0.0:
+                        self._scroll_vel = 0.0
+                        self._scroll_accum = 0.0
+                    else:
+                        self._scroll_vel *= self.cfg.scroll_inertia ** (dt * 30.0)
+                        if abs(self._scroll_vel) < 1.5:
+                            self._scroll_vel = 0.0
+                            self._scroll_accum = 0.0
+                        else:
+                            self._scroll_accum += self._scroll_vel * dt
+
+                ticks = max(-5, min(5, int(self._scroll_accum)))
                 if ticks != 0:
                     self._scroll_accum -= ticks
                     return GestureUpdate(
@@ -312,6 +418,7 @@ class GestureEngine:
                 if hold_ms >= pause_ms and not self._in_cooldown(timestamp):
                     self._peace_start_t = None
                     self._peace_scrolling = False
+                    self._stop_scroll_inertia()
                     self._last_action_t = timestamp
                     return GestureUpdate(
                         event=GestureEventType.TOGGLE_PAUSE,
@@ -324,6 +431,8 @@ class GestureEngine:
         else:
             self._peace_start_t = None
             self._peace_scrolling = False
+            if self.cfg.scroll_inertia <= 0.0:
+                self._stop_scroll_inertia()
 
         # 2. Pinch state machine (click, double-click, hand-driven window drag)
         if not self._pinching:
@@ -333,6 +442,7 @@ class GestureEngine:
                 and not self._in_cooldown(timestamp)
                 and hand.pinch_ratio <= self.cfg.pinch_ratio_enter
             ):
+                self._stop_scroll_inertia()
                 if self._pinch_candidate_t is None:
                     self._pinch_candidate_t = timestamp
                 if (timestamp - self._pinch_candidate_t) * 1000.0 >= self.cfg.pinch_enter_hold_ms:
@@ -341,6 +451,7 @@ class GestureEngine:
                     self._pinch_start_t = timestamp
                     self._pinch_start_xy = hand.pinch_midpoint
                     self._pinch_last_xy = hand.pinch_midpoint
+                    self._last_pinch_ratio = hand.pinch_ratio
                     self._pinch_dragging = False
                     self._drag_release_start_t = None
                     self._hand_lost_since_t = None
@@ -354,15 +465,13 @@ class GestureEngine:
                 self._pinch_candidate_t = None
 
         if self._pinching:
+            self._stop_scroll_inertia()
             if self._pinch_dragging:
-                if p_pinch_val is not None:
-                    is_released = (
-                        hand.pinch_ratio >= self.cfg.pinch_drag_exit_ratio and p_pinch_val < 0.45
-                    ) or hand.pinch_ratio >= 0.78
-                else:
-                    is_released = hand.pinch_ratio >= self.cfg.pinch_drag_exit_ratio
-
+                is_released = (hand.pinch_ratio >= self.cfg.pinch_drag_exit_ratio) or gap_released
                 if is_released:
+                    self._smooth_drag_dx = 0.0
+                    self._smooth_drag_dy = 0.0
+                    self._pinch_last_xy = hand.pinch_midpoint
                     if self._drag_release_start_t is None:
                         self._drag_release_start_t = timestamp
                     rel_ms = (timestamp - self._drag_release_start_t) * 1000.0
@@ -371,8 +480,6 @@ class GestureEngine:
                         self._pinch_dragging = False
                         self._drag_release_start_t = None
                         self._hand_lost_since_t = None
-                        self._smooth_drag_dx = 0.0
-                        self._smooth_drag_dy = 0.0
                         return GestureUpdate(
                             event=GestureEventType.PINCH_DRAG_END,
                             gesture_id=GestureId.PINCH_DRAG,
@@ -384,7 +491,17 @@ class GestureEngine:
                         label="pinch_drag_hold",
                     )
                 self._drag_release_start_t = None
-            elif hand.pinch_ratio >= self.cfg.pinch_ratio_exit:
+                ratio_delta = (hand.pinch_ratio - prev_pinch_ratio) if prev_pinch_ratio is not None else 0.0
+                if ratio_delta >= 0.06 and hand.pinch_ratio >= self.cfg.pinch_ratio_enter * 1.10:
+                    self._smooth_drag_dx = 0.0
+                    self._smooth_drag_dy = 0.0
+                    self._pinch_last_xy = hand.pinch_midpoint
+                    return GestureUpdate(
+                        is_pinching=True,
+                        is_dragging=True,
+                        label="pinch_drag_hold",
+                    )
+            elif hand.pinch_ratio >= self.cfg.pinch_ratio_exit or gap_released:
                 self._pinching = False
                 duration_ms = (timestamp - self._pinch_start_t) * 1000.0
                 if duration_ms < 450.0:
@@ -441,8 +558,12 @@ class GestureEngine:
                 )
 
             if self._pinch_dragging:
-                self._smooth_drag_dx = 0.65 * dx_step + 0.35 * self._smooth_drag_dx
-                self._smooth_drag_dy = 0.65 * dy_step + 0.35 * self._smooth_drag_dy
+                if math.hypot(dx_step, dy_step) < 0.0015:
+                    self._smooth_drag_dx = 0.0
+                    self._smooth_drag_dy = 0.0
+                else:
+                    self._smooth_drag_dx = 0.85 * dx_step + 0.15 * self._smooth_drag_dx
+                    self._smooth_drag_dy = 0.85 * dy_step + 0.15 * self._smooth_drag_dy
                 return GestureUpdate(
                     event=GestureEventType.PINCH_DRAG_MOVE,
                     gesture_id=GestureId.PINCH_DRAG,
@@ -456,6 +577,7 @@ class GestureEngine:
 
         # 3. Closed fist safety hold -> bound action (default close window)
         if is_fist and fist_enabled:
+            self._stop_scroll_inertia()
             if self._fist_start_t is None:
                 self._fist_start_t = timestamp
             hold_ms = (timestamp - self._fist_start_t) * 1000.0
@@ -483,10 +605,16 @@ class GestureEngine:
                     GestureEventType.SWIPE_RIGHT: GestureId.PALM_SWIPE_RIGHT,
                 }.get(swipe_event)
                 if swipe_gid is not None and self._is_enabled(swipe_gid):
+                    self._stop_scroll_inertia()
                     self._last_action_t = timestamp
                     self._last_open_palm_t = -10.0
                     self._history.clear()
                     return GestureUpdate(event=swipe_event, gesture_id=swipe_gid, label=swipe_event.value)
+
+        if self.cfg.scroll_inertia > 0.0 and not self._pinching and not is_fist:
+            coast = self._step_scroll_inertia(timestamp, peace_scroll_enabled)
+            if coast is not None:
+                return coast
 
         return GestureUpdate(label="open_palm" if is_open_palm else "idle")
 

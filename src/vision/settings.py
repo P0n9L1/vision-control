@@ -16,25 +16,31 @@ VALID_PINCH_SENSITIVITIES: tuple[str, ...] = ("strict", "balanced", "sensitive")
 
 PINCH_SENSITIVITY_PRESETS: dict[str, dict[str, float]] = {
     "strict": {
-        "pinch_ratio_enter": 0.24,
-        "pinch_ratio_exit": 0.40,
-        "pinch_enter_hold_ms": 75.0,
+        "pinch_ratio_enter": 0.26,
+        "pinch_ratio_exit": 0.38,
+        "pinch_drag_exit_ratio": 0.40,
+        "pinch_release_grace_ms": 35.0,
+        "pinch_enter_hold_ms": 65.0,
         "pinch_neural_enter_prob": 0.72,
-        "pinch_max_gap_cm": 2.5,
+        "pinch_max_gap_cm": 2.9,
     },
     "balanced": {
-        "pinch_ratio_enter": 0.29,
-        "pinch_ratio_exit": 0.44,
-        "pinch_enter_hold_ms": 55.0,
+        "pinch_ratio_enter": 0.30,
+        "pinch_ratio_exit": 0.43,
+        "pinch_drag_exit_ratio": 0.45,
+        "pinch_release_grace_ms": 40.0,
+        "pinch_enter_hold_ms": 50.0,
         "pinch_neural_enter_prob": 0.60,
-        "pinch_max_gap_cm": 3.0,
+        "pinch_max_gap_cm": 3.3,
     },
     "sensitive": {
-        "pinch_ratio_enter": 0.34,
-        "pinch_ratio_exit": 0.47,
+        "pinch_ratio_enter": 0.35,
+        "pinch_ratio_exit": 0.48,
+        "pinch_drag_exit_ratio": 0.52,
+        "pinch_release_grace_ms": 55.0,
         "pinch_enter_hold_ms": 30.0,
         "pinch_neural_enter_prob": 0.45,
-        "pinch_max_gap_cm": 3.6,
+        "pinch_max_gap_cm": 3.8,
     },
 }
 
@@ -56,6 +62,7 @@ class AppSettings:
     drag_gain_x: float = 1.65
     drag_gain_y: float = 1.65
     scroll_sensitivity: float = 28.0
+    scroll_inertia: float = 0.0
     close_hold_ms: float = 850.0
     pause_hold_ms: float = 900.0
     window_mode: str = "compact_hud"
@@ -89,6 +96,8 @@ class AppSettings:
             raise ValueError("drag_gain_x and drag_gain_y must be > 0.")
         if self.scroll_sensitivity <= 0.0:
             raise ValueError("scroll_sensitivity must be > 0.")
+        if not (0.0 <= self.scroll_inertia <= 0.95):
+            raise ValueError("scroll_inertia must be between 0.0 and 0.95.")
         if self.close_hold_ms < 100.0:
             raise ValueError("close_hold_ms must be >= 100.")
         if self.pause_hold_ms < 100.0:
@@ -107,12 +116,15 @@ class AppSettings:
         cfg.hud_always_on_top = self.hud_always_on_top
         cfg.pinch_ratio_enter = float(preset["pinch_ratio_enter"])
         cfg.pinch_ratio_exit = float(preset["pinch_ratio_exit"])
+        cfg.pinch_drag_exit_ratio = float(preset["pinch_drag_exit_ratio"])
+        cfg.pinch_release_grace_ms = float(preset["pinch_release_grace_ms"])
         cfg.pinch_enter_hold_ms = float(preset["pinch_enter_hold_ms"])
         cfg.pinch_neural_enter_prob = float(preset["pinch_neural_enter_prob"])
         cfg.pinch_max_gap_cm = float(preset["pinch_max_gap_cm"])
         cfg.drag_gain_x = float(self.drag_gain_x)
         cfg.drag_gain_y = float(self.drag_gain_y)
         cfg.scroll_sensitivity = float(self.scroll_sensitivity)
+        cfg.scroll_inertia = float(self.scroll_inertia)
         cfg.close_hold_ms = float(self.close_hold_ms)
         cfg.pause_hold_ms = float(self.pause_hold_ms)
         return cfg

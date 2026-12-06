@@ -127,6 +127,7 @@ def test_app_settings_validation_presets_and_roundtrip(tmp_path: Path) -> None:
     s = AppSettings(
         window_mode="tray_only",
         pinch_sensitivity="strict",
+        scroll_inertia=0.45,
         close_to_tray=True,
         minimize_to_tray=False,
         hud_always_on_top=True,
@@ -136,7 +137,10 @@ def test_app_settings_validation_presets_and_roundtrip(tmp_path: Path) -> None:
     s.apply_to_config(cfg)
     assert cfg.show_preview is False
     assert cfg.hud_always_on_top is True
+    assert cfg.scroll_inertia == pytest.approx(0.45)
     assert cfg.pinch_ratio_enter == pytest.approx(PINCH_SENSITIVITY_PRESETS["strict"]["pinch_ratio_enter"])
+    assert cfg.pinch_drag_exit_ratio == pytest.approx(PINCH_SENSITIVITY_PRESETS["strict"]["pinch_drag_exit_ratio"])
+    assert cfg.pinch_release_grace_ms == pytest.approx(PINCH_SENSITIVITY_PRESETS["strict"]["pinch_release_grace_ms"])
     assert cfg.pinch_enter_hold_ms == pytest.approx(PINCH_SENSITIVITY_PRESETS["strict"]["pinch_enter_hold_ms"])
     assert cfg.pinch_max_gap_cm == pytest.approx(PINCH_SENSITIVITY_PRESETS["strict"]["pinch_max_gap_cm"])
 
@@ -149,6 +153,10 @@ def test_app_settings_validation_presets_and_roundtrip(tmp_path: Path) -> None:
         AppSettings(window_mode="invalid_mode").validate()
     with pytest.raises(ValueError, match="pinch_sensitivity"):
         AppSettings(pinch_sensitivity="ultra").validate()
+    with pytest.raises(ValueError, match="scroll_inertia"):
+        AppSettings(scroll_inertia=-0.1).validate()
+    with pytest.raises(ValueError, match="scroll_inertia"):
+        AppSettings(scroll_inertia=1.0).validate()
 
 
 def test_gesture_bindings_disable_and_presets() -> None:
@@ -182,6 +190,12 @@ def test_windows_backend_filtering_snapping_and_restore_stack() -> None:
     assert backend.snap_window_half(explorer, "left") is True
     # Respects 1032px work_height (excludes 48px taskbar)
     assert "pos:102:0:0,0,960,1032:" in "|".join(api.calls)
+    assert "focus:102" in api.calls
+
+    # Toggling same side restores original (900, 80, 800, 700) bounds
+    api.calls.clear()
+    assert backend.snap_window_half(explorer, "left") is True
+    assert "pos:102:0:900,80,800,700:" in "|".join(api.calls)
     assert "focus:102" in api.calls
 
     # Maximize -> move_window restores from zoomed first
@@ -229,13 +243,14 @@ def test_cli_settings_and_bindings_disable(tmp_path: Path, monkeypatch) -> None:
 
     res_s = runner.invoke(
         app,
-        ["settings", "--window-mode", "tray_only", "--pinch-sensitivity", "strict", "--always-on-top"],
+        ["settings", "--window-mode", "tray_only", "--pinch-sensitivity", "strict", "--always-on-top", "--scroll-inertia", "0.35"],
     )
     assert res_s.exit_code == 0
     saved_s = AppSettings.load(tmp_path / "vision_settings.json")
     assert saved_s.window_mode == "tray_only"
     assert saved_s.pinch_sensitivity == "strict"
     assert saved_s.hud_always_on_top is True
+    assert saved_s.scroll_inertia == pytest.approx(0.35)
 
     res_b = runner.invoke(
         app,

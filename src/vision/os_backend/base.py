@@ -139,7 +139,7 @@ class OSBackend(ABC):
         side: str,
         monitor: MonitorInfo | None = None,
     ) -> bool:
-        """Snap window to 'left' or 'right' half of the monitor."""
+        """Toggle snapping window to 'left' or 'right' half of the monitor (or restore prior state)."""
         return False
 
     def toggle_maximize(self, window: WindowInfo) -> bool:

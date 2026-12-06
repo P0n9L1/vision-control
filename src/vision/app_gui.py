@@ -847,6 +847,7 @@ class VisionDesktopApp:
         self.var_pinch_sens = tk.StringVar()
         self.var_drag_gain = tk.StringVar()
         self.var_scroll_sens = tk.StringVar()
+        self.var_scroll_inertia = tk.StringVar()
         self.var_close_ms = tk.StringVar()
         self.var_pause_ms = tk.StringVar()
 
@@ -861,6 +862,8 @@ class VisionDesktopApp:
         ttk.Entry(pinch_box, textvariable=self.var_close_ms, width=14).grid(row=1, column=1, sticky="w", padx=6, pady=4)
         ttk.Label(pinch_box, text="Pause Peace Hold (ms):").grid(row=1, column=2, sticky="w", padx=12, pady=4)
         ttk.Entry(pinch_box, textvariable=self.var_pause_ms, width=10).grid(row=1, column=3, sticky="w", padx=6, pady=4)
+        ttk.Label(pinch_box, text="Scroll Inertia (0-0.95):").grid(row=1, column=4, sticky="w", padx=12, pady=4)
+        ttk.Entry(pinch_box, textvariable=self.var_scroll_inertia, width=10).grid(row=1, column=5, sticky="w", padx=6, pady=4)
 
         ttk.Button(self.tab_behavior, text="Save & Apply Settings", command=self._save_settings).pack(anchor="w", pady=(4, 0))
 
@@ -912,6 +915,7 @@ class VisionDesktopApp:
         self.var_pinch_sens.set(s.pinch_sensitivity)
         self.var_drag_gain.set(f"{s.drag_gain_x:.2f}")
         self.var_scroll_sens.set(f"{s.scroll_sensitivity:.1f}")
+        self.var_scroll_inertia.set(f"{s.scroll_inertia:.2f}")
         self.var_close_ms.set(f"{s.close_hold_ms:.0f}")
         self.var_pause_ms.set(f"{s.pause_hold_ms:.0f}")
 
@@ -995,6 +999,7 @@ class VisionDesktopApp:
                 drag_gain_x=drag_gain,
                 drag_gain_y=drag_gain,
                 scroll_sensitivity=float(self.var_scroll_sens.get()),
+                scroll_inertia=float(self.var_scroll_inertia.get()),
                 close_hold_ms=float(self.var_close_ms.get()),
                 pause_hold_ms=float(self.var_pause_ms.get()),
                 window_mode=self.var_window_mode.get(),

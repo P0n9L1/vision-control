@@ -1212,6 +1212,11 @@ def settings_cmd(
     grid: str | None = typer.Option(None, "--grid", help="Default zone grid (e.g. 6x4)."),
     mode: str | None = typer.Option(None, "--mode", help="Default targeting mode ('zones' or 'cursor')."),
     camera: str | None = typer.Option(None, "--camera", help="Default camera index/name or 'auto'."),
+    scroll_inertia: float | None = typer.Option(
+        None,
+        "--scroll-inertia",
+        help="Scroll inertia / coasting [0.0=off .. 0.95=high].",
+    ),
     reset: bool = typer.Option(False, "--reset", help="Reset vision_settings.json to defaults."),
 ) -> None:
     """View or configure persistent application behavior settings (vision_settings.json)."""
@@ -1232,6 +1237,7 @@ def settings_cmd(
         "grid": grid,
         "mode": mode,
         "camera": camera,
+        "scroll_inertia": scroll_inertia,
     }
     for attr, val in updates.items():
         if val is not None:

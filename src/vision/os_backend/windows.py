@@ -375,6 +375,7 @@ class WindowsBackend(OSBackend):
         self._api: Win32ApiProtocol = api if api is not None else _CtypesWin32Api()
         self._work_areas: dict[int, tuple[int, int, int, int]] = {}
         self._minimized_stack: list[int] = []
+        self._snap_state: dict[str, tuple[str, int, int, int, int, bool]] = {}
 
     def is_available(self) -> bool:
         return self._custom_api or sys.platform == "win32"
@@ -472,6 +473,7 @@ class WindowsBackend(OSBackend):
     def close_window(self, window: WindowInfo) -> bool:
         if self.dry_run:
             return True
+        self._snap_state.pop(window.address, None)
         hwnd = _parse_hwnd(window)
         if hwnd is None:
             return False
@@ -480,6 +482,7 @@ class WindowsBackend(OSBackend):
     def toggle_fullscreen(self, window: WindowInfo) -> bool:
         if self.dry_run:
             return True
+        self._snap_state.pop(window.address, None)
         hwnd = _parse_hwnd(window)
         if hwnd is None:
             return False
@@ -489,6 +492,7 @@ class WindowsBackend(OSBackend):
     def move_window(self, window: WindowInfo, x: int, y: int) -> bool:
         if self.dry_run:
             return True
+        self._snap_state.pop(window.address, None)
         hwnd = _parse_hwnd(window)
         if hwnd is None:
             return False
@@ -524,14 +528,32 @@ class WindowsBackend(OSBackend):
         hwnd = _parse_hwnd(window)
         if hwnd is None:
             return False
+        prev = self._snap_state.get(window.address)
+        if prev is not None and prev[0] == side:
+            _, orig_x, orig_y, orig_w, orig_h, was_zoomed = self._snap_state.pop(window.address)
+            if was_zoomed:
+                ok = self._api.show_window(hwnd, _SW_MAXIMIZE)
+            else:
+                ok = self._api.set_window_pos(hwnd, 0, orig_x, orig_y, orig_w, orig_h, _SWP_NOZORDER)
+            if ok:
+                self._api.focus_window(hwnd)
+            return ok
+
+        was_zoomed = self._api.is_zoomed(hwnd)
+        next_state = (
+            (side, prev[1], prev[2], prev[3], prev[4], prev[5])
+            if prev is not None
+            else (side, window.x, window.y, window.width, window.height, was_zoomed)
+        )
         wx, wy, ww, wh = self._work_area_for(window, monitor)
         half_w = max(120, ww // 2)
         tx = wx if side == "left" else (wx + half_w)
         tw = half_w if side == "left" else max(120, ww - half_w)
-        if self._api.is_zoomed(hwnd):
+        if was_zoomed:
             self._api.show_window(hwnd, _SW_RESTORE)
         ok = self._api.set_window_pos(hwnd, 0, tx, wy, tw, wh, _SWP_NOZORDER)
         if ok:
+            self._snap_state[window.address] = next_state
             self._api.focus_window(hwnd)
         return ok
 

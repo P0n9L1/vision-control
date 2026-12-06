@@ -107,6 +107,7 @@ class HyprlandBackend(OSBackend):
         self._hyprctl = shutil.which("hyprctl")
         self._ydotool = shutil.which("ydotool")
         self._use_lua_ipc: bool | None = None
+        self._snap_state: dict[str, tuple[str, int, int, int, int, bool]] = {}
 
     @staticmethod
     def _resolve_socket_path() -> Path | None:
@@ -259,11 +260,13 @@ class HyprlandBackend(OSBackend):
         return self._dispatch("togglespecialworkspace", "vision_minimized")
 
     def close_window(self, window: WindowInfo) -> bool:
+        self._snap_state.pop(window.address, None)
         if self._is_lua_ipc():
             return self._eval_dispatch(f'hl.dsp.window.close({{ window = "address:{window.address}" }})')
         return self._dispatch("closewindow", f"address:{window.address}")
 
     def toggle_fullscreen(self, window: WindowInfo) -> bool:
+        self._snap_state.pop(window.address, None)
         if self._is_lua_ipc():
             return self._eval_dispatch(
                 f'hl.dsp.window.fullscreen({{ mode = 1, window = "address:{window.address}" }})'
@@ -273,6 +276,7 @@ class HyprlandBackend(OSBackend):
         return self._dispatch("fullscreen", "1")
 
     def move_window(self, window: WindowInfo, x: int, y: int) -> bool:
+        self._snap_state.pop(window.address, None)
         if self._is_lua_ipc():
             if not window.floating:
                 self._eval_dispatch(
@@ -291,6 +295,41 @@ class HyprlandBackend(OSBackend):
         side: str,
         monitor: MonitorInfo | None = None,
     ) -> bool:
+        prev = self._snap_state.get(window.address)
+        if prev is not None and prev[0] == side:
+            _, orig_x, orig_y, orig_w, orig_h, orig_floating = self._snap_state.pop(window.address)
+            if not orig_floating:
+                if self._is_lua_ipc():
+                    ok = self._eval_dispatch(
+                        f'hl.dsp.window.float({{ action = "unset", window = "address:{window.address}" }})'
+                    )
+                    if not ok:
+                        ok = self._eval_dispatch(
+                            f'hl.dsp.window.float({{ action = "toggle", window = "address:{window.address}" }})'
+                        )
+                    if ok:
+                        self._eval_dispatch(f'hl.dsp.focus({{ window = "address:{window.address}" }})')
+                    return ok
+                return self._dispatch("settiled", f"address:{window.address}")
+
+            if self._is_lua_ipc():
+                ok_sz = self._eval_dispatch(
+                    f'hl.dsp.window.resize({{ x = {orig_w}, y = {orig_h}, exact = true, window = "address:{window.address}" }})'
+                )
+                ok_mv = self._eval_dispatch(
+                    f'hl.dsp.window.move({{ x = {orig_x}, y = {orig_y}, exact = true, window = "address:{window.address}" }})'
+                )
+                self._eval_dispatch(f'hl.dsp.focus({{ window = "address:{window.address}" }})')
+                return ok_sz and ok_mv
+            ok_sz = self._dispatch("resizewindowpixel", f"exact {orig_w} {orig_h},address:{window.address}")
+            ok_mv = self._dispatch("movewindowpixel", f"exact {orig_x} {orig_y},address:{window.address}")
+            return ok_sz and ok_mv
+
+        next_state = (
+            (side, prev[1], prev[2], prev[3], prev[4], prev[5])
+            if prev is not None
+            else (side, window.x, window.y, window.width, window.height, window.floating)
+        )
         mon = monitor or self.get_primary_monitor()
         gap = 8
         top_gap = 40
@@ -310,11 +349,15 @@ class HyprlandBackend(OSBackend):
                 f'hl.dsp.window.move({{ x = {tx}, y = {ty}, exact = true, window = "address:{window.address}" }})'
             )
             self._eval_dispatch(f'hl.dsp.focus({{ window = "address:{window.address}" }})')
+            if ok_sz and ok_mv:
+                self._snap_state[window.address] = next_state
             return ok_sz and ok_mv
         if not window.floating:
             self._dispatch("setfloating", f"address:{window.address}")
         ok_sz = self._dispatch("resizewindowpixel", f"exact {hw} {hh},address:{window.address}")
         ok_mv = self._dispatch("movewindowpixel", f"exact {tx} {ty},address:{window.address}")
+        if ok_sz and ok_mv:
+            self._snap_state[window.address] = next_state
         return ok_sz and ok_mv
 
     def ensure_fullscreen_by_title(self, title_prefix: str) -> bool:

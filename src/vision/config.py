@@ -42,14 +42,14 @@ class VisionConfig:
     zone_switch_dwell_ms: float = 150.0
 
     # Hand micro-gesture thresholds (normalized by 3D/metric palm scale)
-    pinch_ratio_enter: float = 0.29
-    pinch_ratio_exit: float = 0.44
+    pinch_ratio_enter: float = 0.30
+    pinch_ratio_exit: float = 0.43
     pinch_enter_hold_ms: float = 55.0
     pinch_neural_enter_prob: float = 0.60
-    pinch_max_gap_cm: float = 3.0
-    pinch_drag_exit_ratio: float = 0.64
-    pinch_release_grace_ms: float = 110.0
-    drag_hand_loss_grace_ms: float = 220.0
+    pinch_max_gap_cm: float = 3.3
+    pinch_drag_exit_ratio: float = 0.45
+    pinch_release_grace_ms: float = 40.0
+    drag_hand_loss_grace_ms: float = 160.0
     double_pinch_window_ms: float = 420.0
     pinch_drag_threshold: float = 0.045
     pinch_drag_hold_ms: float = 240.0
@@ -58,6 +58,7 @@ class VisionConfig:
     drag_gain_x: float = 1.65
     drag_gain_y: float = 1.65
     scroll_sensitivity: float = 28.0
+    scroll_inertia: float = 0.0
     swipe_down_velocity: float = 0.55
     swipe_side_velocity: float = 0.65
     swipe_min_displacement: float = 0.10

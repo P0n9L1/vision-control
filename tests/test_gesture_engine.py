@@ -19,6 +19,7 @@ def _make_hand(
     palm_xy: tuple[float, float] = (0.5, 0.5),
     fingers: tuple[bool, bool, bool, bool] = (True, True, True, True),
     is_tight_fist: bool = False,
+    thumb_index_gap_cm: float | None = None,
 ) -> HandObservation:
     return HandObservation(
         landmarks=np.zeros((21, 3), dtype=np.float32),
@@ -30,6 +31,7 @@ def _make_hand(
         palm_center_xy=palm_xy,
         fingers_extended=fingers,
         is_tight_fist=is_tight_fist,
+        thumb_index_gap_cm=thumb_index_gap_cm,
     )
 
 
@@ -385,3 +387,138 @@ def test_palm_swipe_triggers_reliably_even_with_neural_idle_blur():
         for i in range(5)
     ]
     assert GestureEventType.SWIPE_DOWN in events_d
+
+
+def test_pinch_drag_stops_on_finger_opening_even_with_lagging_neural_ema():
+    cfg = VisionConfig(
+        pinch_enter_hold_ms=40.0,
+        pinch_drag_threshold=0.03,
+        pinch_drag_exit_ratio=0.44,
+        pinch_release_grace_ms=40.0,
+        pinch_max_gap_cm=3.0,
+    )
+    eng = GestureEngine(cfg)
+    # Simulate lagging GestureNet EMA stubbornly predicting high pinch probability
+    eng._predict_probs = lambda _h: np.array([0.05, 0.85, 0.02, 0.05, 0.03], dtype=np.float32)  # type: ignore[method-assign]
+
+    # Arm, latch, and enter drag while moving
+    eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.40, 0.40), thumb_index_gap_cm=1.5), 0.00)
+    eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.40, 0.40), thumb_index_gap_cm=1.5), 0.05)
+    u_start = eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.45, 0.44), thumb_index_gap_cm=1.5), 0.10)
+    assert u_start.event == GestureEventType.PINCH_DRAG_START
+
+    u_move = eng.update(_make_hand(pinch_ratio=0.23, pinch_xy=(0.50, 0.48), thumb_index_gap_cm=1.6), 0.13)
+    assert u_move.event == GestureEventType.PINCH_DRAG_MOVE
+    assert u_move.drag_dx > 0.0 and u_move.drag_dy > 0.0
+
+    # When hand stops, EMA drag velocity drops immediately to zero (no coasting)
+    u_still = eng.update(_make_hand(pinch_ratio=0.23, pinch_xy=(0.50, 0.48), thumb_index_gap_cm=1.6), 0.16)
+    assert u_still.event == GestureEventType.PINCH_DRAG_MOVE
+    assert u_still.drag_dx == 0.0 and u_still.drag_dy == 0.0
+
+    # Opening-motion freeze: rapid ratio jump while fingers unpinch shifts midpoint, must NOT emit PINCH_DRAG_MOVE
+    u_opening = eng.update(_make_hand(pinch_ratio=0.38, pinch_xy=(0.56, 0.54), thumb_index_gap_cm=2.6), 0.19)
+    assert u_opening.event == GestureEventType.NONE
+    assert u_opening.drag_dx == 0.0 and u_opening.drag_dy == 0.0
+
+    # Cross pinch_drag_exit_ratio (0.46 >= 0.44) even while neural p_pinch=0.85 -> exits after 40ms grace
+    u_rel0 = eng.update(_make_hand(pinch_ratio=0.46, pinch_xy=(0.58, 0.56), thumb_index_gap_cm=3.2), 0.22)
+    assert u_rel0.is_dragging and u_rel0.event == GestureEventType.NONE and u_rel0.drag_dx == 0.0
+    u_rel_end = eng.update(_make_hand(pinch_ratio=0.46, pinch_xy=(0.59, 0.57), thumb_index_gap_cm=3.2), 0.27)
+    assert u_rel_end.event == GestureEventType.PINCH_DRAG_END
+
+    # 3D metric gap release (>= pinch_max_gap_cm * 1.25 = 3.75 cm) also releases even if 2D ratio looks small
+    eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.40, 0.40), thumb_index_gap_cm=1.5), 1.00)
+    eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.40, 0.40), thumb_index_gap_cm=1.5), 1.05)
+    assert eng.update(_make_hand(pinch_ratio=0.22, pinch_xy=(0.46, 0.46), thumb_index_gap_cm=1.5), 1.10).event == GestureEventType.PINCH_DRAG_START
+    eng.update(_make_hand(pinch_ratio=0.30, pinch_xy=(0.48, 0.48), thumb_index_gap_cm=3.9), 1.13)
+    u_gap_end = eng.update(_make_hand(pinch_ratio=0.30, pinch_xy=(0.48, 0.48), thumb_index_gap_cm=3.9), 1.18)
+    assert u_gap_end.event == GestureEventType.PINCH_DRAG_END
+
+
+def test_peace_scroll_inertia_off_vs_coasting_and_braking():
+    peace_f = (True, True, False, False)
+
+    # 1. Default scroll_inertia=0.0: instant stop on pause or when fingers leave peace despite neural EMA lag
+    cfg_off = VisionConfig(peace_scroll_threshold=0.03, scroll_sensitivity=30.0, scroll_inertia=0.0)
+    eng_off = GestureEngine(cfg_off)
+    eng_off._predict_probs = lambda _h: np.array([0.05, 0.02, 0.02, 0.01, 0.90], dtype=np.float32)  # type: ignore[method-assign]
+
+    eng_off.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.50), fingers=peace_f), 0.00)
+    u_scroll = eng_off.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.62), fingers=peace_f), 0.04)
+    assert u_scroll.event == GestureEventType.PEACE_SCROLL and u_scroll.scroll_delta < 0
+
+    # Hand stops -> zero ticks immediately
+    u_stop = eng_off.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.62), fingers=peace_f), 0.08)
+    assert u_stop.scroll_delta == 0
+
+    # Fingers splay/curl -> even with lagging p_peace=0.90, must exit peace scroll immediately
+    u_splay = eng_off.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.68), fingers=(True, True, True, True)), 0.12)
+    assert u_splay.event != GestureEventType.PEACE_SCROLL and u_splay.scroll_delta == 0
+
+    # 2. Configurable scroll_inertia=0.80: flick emits decaying coast ticks, brakes immediately on pinch
+    cfg_on = VisionConfig(peace_scroll_threshold=0.03, scroll_sensitivity=30.0, scroll_inertia=0.80)
+    eng_on = GestureEngine(cfg_on)
+    eng_on.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.40), fingers=peace_f), 0.00)
+    eng_on.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.52), fingers=peace_f), 0.04)
+    eng_on.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.66), fingers=peace_f), 0.08)
+
+    # Stop hand and relax fingers -> inertia keeps emitting downward (<0) coast ticks
+    coast_deltas = []
+    for k in range(1, 6):
+        u_c = eng_on.update(_make_hand(pinch_ratio=0.80, palm_xy=(0.50, 0.66), fingers=(False, False, False, False)), 0.08 + k * 0.04)
+        if u_c.event == GestureEventType.PEACE_SCROLL:
+            coast_deltas.append(u_c.scroll_delta)
+    assert any(d < 0 for d in coast_deltas)
+
+    # Pinch immediately brakes remaining scroll inertia
+    eng_on.update(_make_hand(pinch_ratio=0.20, palm_xy=(0.50, 0.66), fingers=(False, False, False, False)), 0.40)
+    assert eng_on._scroll_vel == 0.0 and eng_on._scroll_accum == 0.0
+
+
+def test_sideways_pinch_with_monocular_z_bias_and_curled_fingers_detects_and_releases():
+    from vision.settings import AppSettings
+
+    cfg = VisionConfig()
+    AppSettings(pinch_sensitivity="strict").apply_to_config(cfg)
+    eng = GestureEngine(cfg)
+    # 2D GestureNet often misclassifies a sideways pinch as fist (0.90) or idle (0.70)
+    eng._predict_probs = lambda _h: np.array([0.05, 0.03, 0.90, 0.01, 0.01], dtype=np.float32)  # type: ignore[method-assign]
+
+    w_base = _build_metric_world_hand(thumb_xyz=(-0.035, 0.146, 0.000), index_xyz=(-0.035, 0.160, 0.000))
+    # Bend non-pinching fingers casually inward (not clenched fist)
+    w_base[12] = [0.000, 0.105, 0.035]
+    w_base[16] = [0.024, 0.100, 0.035]
+    w_base[20] = [0.045, 0.090, 0.030]
+
+    theta = np.deg2rad(75.0)
+    rot_y = np.array(
+        [[np.cos(theta), 0.0, np.sin(theta)], [0.0, 1.0, 0.0], [-np.sin(theta), 0.0, np.cos(theta)]],
+        dtype=np.float32,
+    )
+    w_side = w_base @ rot_y.T
+    # Simulate 2.4 cm monocular MediaPipe depth error along camera Z between thumb and index
+    w_side[4, 2] += 0.024
+
+    obs_side = extract_hand_observation(_project_2d_from_world(w_side), world_landmarks=w_side)
+    assert obs_side.palm_front_facing < 0.4
+    assert obs_side.is_tight_fist is False
+
+    assert eng.update(obs_side, 0.00).label == "pinch_arming"
+    # Switch neural prediction to high idle too -> 3D sideways pinch still latches after hold
+    eng._predict_probs = lambda _h: np.array([0.70, 0.15, 0.05, 0.05, 0.05], dtype=np.float32)  # type: ignore[method-assign]
+    u_latch = eng.update(obs_side, 0.08)
+    assert u_latch.is_pinching is True
+
+    # Opening thumb/index in XY to ~3.8 cm releases pinch crisply
+    w_open = _build_metric_world_hand(thumb_xyz=(-0.035, 0.122, 0.000), index_xyz=(-0.035, 0.160, 0.000)) @ rot_y.T
+    obs_open = extract_hand_observation(_project_2d_from_world(w_open), world_landmarks=w_open)
+    u_rel = eng.update(obs_open, 0.14)
+    assert u_rel.is_pinching is False
+
+    # Front-facing hand with 4.2 cm pure Z-separation MUST still be rejected
+    w_front_sep = _build_metric_world_hand(thumb_xyz=(-0.035, 0.150, 0.042), index_xyz=(-0.035, 0.150, 0.000))
+    obs_front_sep = extract_hand_observation(_project_2d_from_world(w_front_sep), world_landmarks=w_front_sep)
+    assert obs_front_sep.palm_front_facing > 0.9
+    assert eng.update(obs_front_sep, 0.90).is_pinching is False
+    assert eng.update(obs_front_sep, 1.00).is_pinching is False

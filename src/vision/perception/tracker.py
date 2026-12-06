@@ -71,6 +71,7 @@ class HandObservation:
     world_landmarks: np.ndarray | None = None  # (21, 3) float32 metric 3D meters
     thumb_index_gap_cm: float | None = None
     finger_straightness: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
+    palm_front_facing: float = 1.0
 
 
 def compute_corner_iris_offset(
@@ -221,13 +222,27 @@ def extract_hand_observation(
     has_world = world_landmarks is not None
     pts3d = np.asarray(world_landmarks, dtype=np.float32) if has_world else lm[:, :3]
     wrist3 = pts3d[0]
-    palm_len = float(np.linalg.norm(pts3d[9] - wrist3))
-    palm_wid = float(np.linalg.norm(pts3d[5] - pts3d[17]))
-    palm_size_3d = max(1e-4, 0.5 * (palm_len + palm_wid)) if palm_wid > 1e-4 else max(1e-4, palm_len)
+    v_len = pts3d[9] - wrist3
+    v_wid = pts3d[5] - pts3d[17]
+    palm_len = float(np.linalg.norm(v_len))
+    palm_wid = float(np.linalg.norm(v_wid))
+    palm_size_3d = max(1e-4, palm_len, palm_wid)
+
+    n_vec = np.cross(v_wid, v_len)
+    n_norm = float(np.linalg.norm(n_vec))
+    palm_front_facing = abs(float(n_vec[2]) / n_norm) if n_norm > 1e-6 else 1.0
+    z_weight = 0.42 + 0.58 * palm_front_facing
 
     thumb_tip_2d = lm[4, :2]
     index_tip_2d = lm[8, :2]
-    pinch_dist_3d = float(np.linalg.norm(pts3d[4] - pts3d[8]))
+    diff_3d = pts3d[4] - pts3d[8]
+    pinch_dist_3d = float(
+        math.sqrt(
+            float(diff_3d[0]) ** 2
+            + float(diff_3d[1]) ** 2
+            + (float(diff_3d[2]) * z_weight) ** 2
+        )
+    )
     pinch_ratio = pinch_dist_3d / palm_size_3d
     thumb_index_gap_cm = (pinch_dist_3d * 100.0) if has_world else None
     pinch_mid = (
@@ -275,8 +290,10 @@ def extract_hand_observation(
         d_tip_wrist = float(np.linalg.norm(pts3d[tip_idx] - wrist3))
         d_pip_wrist = float(np.linalg.norm(pts3d[pip_idx] - wrist3))
         d_tip_mcp = float(np.linalg.norm(pts3d[tip_idx] - pts3d[mcp_idx]))
-        bent = (cos_pip <= 0.15) or (d_tip_wrist < d_pip_wrist * 1.02)
-        return bent and (d_tip_mcp < palm_size_3d * 0.70)
+        bent = (d_tip_wrist <= d_pip_wrist * 1.02) and (
+            (cos_pip <= 0.15) or (d_tip_wrist < d_pip_wrist * 0.92)
+        )
+        return bent and (d_tip_mcp < palm_size_3d * 0.65)
 
     curled_all = (
         (not any(fingers))
@@ -305,6 +322,7 @@ def extract_hand_observation(
         world_landmarks=np.asarray(world_landmarks, dtype=np.float32) if has_world else None,
         thumb_index_gap_cm=thumb_index_gap_cm,
         finger_straightness=straightness,
+        palm_front_facing=palm_front_facing,
     )
 
 

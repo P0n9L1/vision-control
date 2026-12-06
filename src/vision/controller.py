@@ -137,6 +137,8 @@ class VisionController:
         self.paused = not self.paused
         if self.paused:
             self._drag_window = None
+            self._scroll_accum = 0.0
+            self.gesture_engine._stop_scroll_inertia()
         self.last_action = "PAUSED" if self.paused else "RESUMED"
         self.last_action_time = timestamp
         return self.paused
@@ -218,9 +220,12 @@ class VisionController:
         if action == ActionId.SCROLL:
             delta = gesture.scroll_delta
             if delta == 0 and ev == GestureEventType.PINCH_DRAG_MOVE:
-                self._scroll_accum += -gesture.drag_dy * self.cfg.scroll_sensitivity
-                delta = int(self._scroll_accum)
-                self._scroll_accum -= delta
+                if self.cfg.scroll_inertia <= 0.0 and abs(gesture.drag_dy) < 0.0025:
+                    self._scroll_accum = 0.0
+                else:
+                    self._scroll_accum += -gesture.drag_dy * self.cfg.scroll_sensitivity
+                    delta = max(-5, min(5, int(self._scroll_accum)))
+                    self._scroll_accum -= delta
             elif ev == GestureEventType.PINCH_DRAG_END:
                 self._scroll_accum = 0.0
             if delta != 0:

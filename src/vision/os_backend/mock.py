@@ -24,6 +24,7 @@ class MockOSBackend(OSBackend):
             WindowInfo("0x3", "Editor", "code", 960, 560, 950, 510, workspace_id=1, focused=False),
         ]
         self._minimized: list[WindowInfo] = []
+        self._snap_state: dict[str, tuple[str, int, int, int, int, bool]] = {}
         self.cursor: tuple[float, float] = (960.0, 540.0)
         self.actions_log: list[str] = []
 
@@ -60,15 +61,18 @@ class MockOSBackend(OSBackend):
         return True
 
     def close_window(self, window: WindowInfo) -> bool:
+        self._snap_state.pop(window.address, None)
         self._windows = [w for w in self._windows if w.address != window.address]
         self.actions_log.append(f"close:{window.address}")
         return True
 
     def toggle_fullscreen(self, window: WindowInfo) -> bool:
+        self._snap_state.pop(window.address, None)
         self.actions_log.append(f"fullscreen:{window.address}")
         return True
 
     def move_window(self, window: WindowInfo, x: int, y: int) -> bool:
+        self._snap_state.pop(window.address, None)
         self._windows = [
             replace(w, x=int(x), y=int(y), floating=True) if w.address == window.address else w
             for w in self._windows
@@ -82,6 +86,31 @@ class MockOSBackend(OSBackend):
         side: str,
         monitor: MonitorInfo | None = None,
     ) -> bool:
+        prev = self._snap_state.get(window.address)
+        if prev is not None and prev[0] == side:
+            _, orig_x, orig_y, orig_w, orig_h, orig_floating = self._snap_state.pop(window.address)
+            self._windows = [
+                replace(
+                    w,
+                    x=orig_x,
+                    y=orig_y,
+                    width=orig_w,
+                    height=orig_h,
+                    floating=orig_floating,
+                    focused=True,
+                )
+                if w.address == window.address
+                else replace(w, focused=False)
+                for w in self._windows
+            ]
+            self.actions_log.append(f"unsnap:{window.address}:{side}")
+            return True
+
+        next_state = (
+            (side, prev[1], prev[2], prev[3], prev[4], prev[5])
+            if prev is not None
+            else (side, window.x, window.y, window.width, window.height, window.floating)
+        )
         mon = monitor or self.get_primary_monitor()
         hw = max(100, mon.logical_width // 2)
         tx = mon.x if side == "left" else mon.x + hw
@@ -99,6 +128,7 @@ class MockOSBackend(OSBackend):
             else replace(w, focused=False)
             for w in self._windows
         ]
+        self._snap_state[window.address] = next_state
         self.actions_log.append(f"snap:{window.address}:{side}")
         return True
 
